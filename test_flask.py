@@ -24,6 +24,7 @@ import math
 from flask_googlemaps import GoogleMaps, Map
 from werkzeug.utils import secure_filename
 import dateutil
+import location_db
 import dateutil.parser
 
 # USGS Elevation Point Query Service

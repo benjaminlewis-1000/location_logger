@@ -1,10 +1,18 @@
-FROM python:3.6-alpine
+FROM python:3.11-alpine
 
 WORKDIR /project
 
 RUN apk add g++ 
 RUN pip install numpy
 RUN pip install pandas
+RUN pip install scikit-learn
+RUN apk add geos-dev
+RUN pip install shapely
+
+RUN apk update && \
+    apk add gdal-dev # binutils libproj-dev gdal-bin ffmpeg libgdal-dev
+
+RUN pip install fiona
 
 ADD config_files/requirements.txt /project
 RUN pip install -r requirements.txt
