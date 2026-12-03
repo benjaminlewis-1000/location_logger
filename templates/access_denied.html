@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/example.css') }}">
+  <title>Access denied</title>
+  <style>
+    html, body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #fff;
+      height: 100%;
+    }
+
+    .access-denied-content {
+      max-width: 420px;
+      margin: 0 auto;
+      padding: 3rem 1.5rem;
+      text-align: center;
+    }
+
+    .access-denied-content h1 {
+      font-size: 1.4rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .access-denied-content p {
+      color: #444;
+      line-height: 1.4;
+      margin-bottom: 1.6rem;
+    }
+
+    .access-denied-content .btn {
+      display: inline-block;
+      width: auto;
+      padding: 10px 20px;
+    }
+  </style>
+</head>
+<body>
+  <div class="access-denied-content">
+    <h1>You're signed in, but this account doesn't have access here</h1>
+    <p>
+      This page needs a different account. Log out below, then sign back
+      in with the account that has access.
+    </p>
+    <a class="btn" href="{{ logout_url }}">Log out and switch accounts</a>
+  </div>
+</body>
+</html>
