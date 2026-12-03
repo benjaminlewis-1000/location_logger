@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, date, timezone
 from urllib.request import Request, urlopen
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, urlparse
 from dotenv import load_dotenv
 from flask import Flask, render_template, Response, request, redirect, url_for, abort, make_response
 from flask_classful import FlaskView, route
@@ -201,7 +201,35 @@ def authelia_required(f):
             # allow_redirects=False: we only care about the status code here.
             # Following Authelia's own redirect chain server-side was the
             # actual cause of the exponential 'rd' nesting bug.
-            response = requests.get(verify_url, cookies={'authelia_session': authelia_cookie}, timeout=2, allow_redirects=False)
+            #
+            # Without X-Forwarded-Host/X-Original-URL, Authelia has no way
+            # to know which site this request is actually for -- it sees a
+            # request literally hitting auth.exploretheworld.tech and
+            # evaluates access_control against *that* domain (which has no
+            # group restriction) instead of this app's real one. This let
+            # any authenticated user in regardless of group membership,
+            # confirmed via Authelia's own logs (same fix already applied
+            # to prod's serve_flask_interface.py).
+            headers = {
+                'X-Forwarded-Host': request.environ.get('HTTP_HOST', request.host),
+                'X-Forwarded-Proto': 'https',
+                'X-Original-URL': f"{_external_base_url()}{request.path}",
+            }
+            response = requests.get(verify_url, cookies={'authelia_session': authelia_cookie}, headers=headers, timeout=2, allow_redirects=False)
+            if response.status_code == 403:
+                # Authenticated, but not authorized for this site (wrong/no
+                # group). Redirecting to Authelia's login would just bounce
+                # an already-logged-in user straight back here -- a real
+                # deny, not a login prompt, is the correct response. Still
+                # worth a real page over Flask's bare "Forbidden" though,
+                # since the realistic fix for this case (multi-user
+                # Authelia) is "log out and sign in as a different
+                # account", not anything this user themselves can do while
+                # staying logged in -- so the page offers exactly that,
+                # with rd= set to the page they were actually trying to
+                # reach so a successful re-login lands them there instead
+                # of always back at '/'.
+                return render_template('access_denied.html', logout_url=f"/logout?rd={quote(clean_url, safe='')}"), 403
             if response.status_code != 200:
                 # Cookie exists but Authelia says it's expired or logged out
                 return redirect(f"{AUTHELIA_URL}/?rd={clean_url}")
@@ -1761,10 +1789,35 @@ class FlaskApp(FlaskView):
     def logout(self):
         # 1. Clear any local Flask session data if you use it
         # session.clear()
+        # Optional ?rd= -- lets a caller (the access-denied page's "log
+        # out and switch accounts" link) send the user back to the page
+        # they actually wanted after they log back in, instead of always
+        # '/'. It arrives as attacker-controllable request input, though,
+        # so it's validated against this app's own host before being
+        # forwarded into Authelia's own rd= -- an unvalidated pass-
+        # through here would be an open redirect (Authelia would happily
+        # send a logged-in user's browser to rd='s value after login).
         # request.url_root, not used here -- see _external_base_url()'s
         # own comment for why that's broken under real ProxyFix-
         # rewritten traffic.
-        target = f"{AUTHELIA_URL}/logout?rd={_external_base_url()}/"
+        base = _external_base_url()
+        requested_rd = request.args.get('rd')
+        post_logout_target = f"{base}/"
+        if requested_rd:
+            parsed = urlparse(requested_rd)
+            # Only accept it if it resolves to this app's own origin --
+            # either no netloc at all (a bare relative path, the normal
+            # case) or a netloc that matches this request's own host
+            # exactly (handles an absolute URL for this same app, which
+            # is what _clean_redirect_target() -- the source of the
+            # value the access-denied page links with -- actually
+            # produces).
+            own_netloc = urlparse(base).netloc
+            if parsed.netloc in ('', own_netloc) and parsed.path.startswith('/'):
+                post_logout_target = f"{base}{parsed.path}"
+                if parsed.query:
+                    post_logout_target += f"?{parsed.query}"
+        target = f"{AUTHELIA_URL}/logout?rd={post_logout_target}"
         response = make_response(redirect(target))
     
         # 2. Explicitly clear the cookie on the browser
