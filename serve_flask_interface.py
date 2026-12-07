@@ -963,6 +963,7 @@ class FlaskApp(FlaskView):
         # return "<h1>This is my indexpage2</h1>"
 
     @route('/log_country', methods=['POST', 'GET'])
+    @authelia_required
     def log_country(self):
         if 'country' not in request.values.keys():
             return Response(response= jsonpickle.encode({'error': 'Query must by of form "?country=<identifier>"', 'success': False}), status=400, mimetype="application/json")
@@ -1003,6 +1004,7 @@ class FlaskApp(FlaskView):
             }), status=200, mimetype="application/json")
 
     @route('/undo_country', methods=['POST'])
+    @authelia_required
     def undo_country(self):
         # Counterpart to /log_country for the undo button (see
         # notdash.html) -- takes the exact {country, field} an earlier
@@ -1423,41 +1425,22 @@ class FlaskApp(FlaskView):
         }, 200
 
     @route('/log', methods=['GET', 'POST'])
-    # https://owntracks.exploretheworld.tech/log
-    # HTTP body: %ALL
-    # lat=%LAT&lon=%LON&timestamp=%TIMESTAMP&battery=%BATT&acc=%ACC&spd=%SPD
+    # Deprecated -- the GPSLogger-over-Google-Drive pipeline (see
+    # sync_gdrive_gps.py/addpoints_gpx_google.py) is now the default
+    # ingest path, superseding this OwnTracks-style direct-POST
+    # endpoint. Left in place rather than removed, since nothing proved
+    # no device is still configured to hit it -- a 410 plus a server-
+    # side log line means a still-configured device shows up here
+    # instead of just silently failing with no record anywhere, and the
+    # URL can be fully deleted later once that's confirmed quiet for a
+    # while.
     def logger(self):
-
-        data = request.data.decode('utf-8')
-        data = data.split('&')
-        vals = {a.split('=')[0]:a.split('=')[1] for a in data if a != ''}
-        
-        pos_data = {}
-        cur_datetime = datetime.utcfromtimestamp(int(vals['timestamp']))
-        pos_data['utc'] = vals['timestamp']
-        pos_data['lat'] = vals['lat']
-        pos_data['lon'] = vals['lon']
-        pos_data['battery'] = vals['battery'] if 'battery' in vals.keys() else -1
-        pos_data['accuracy'] = vals['acc']
-        pos_data['date'] = cur_datetime
-        pos_data['dev_id'] = 'ben'
-        if 'speed' in vals.keys():
-            pos_data['speed'] = vals['spd']
-        else:
-            pos_data['speed'] = 0
-        if 'altitude' in vals.keys():
-            pos_data['altitude'] = float(vals['alt'])
-        else:
-            pos_data['altitude'] = 0
-            
-        pos_data['source'] = 'gps_logger'
-
-        try:
-            response = self.database.insert_location(pos_data)
-        except:
-            response = {'error': 'true'}
-
-        return Response(response=jsonpickle.encode(response), status=200, mimetype="application/json")
+        print(f"/log hit by a still-configured device after deprecation -- remote_addr={request.remote_addr}, body={request.data.decode('utf-8', 'replace')[:500]!r}")
+        return Response(
+            response=jsonpickle.encode({'error': '/log is deprecated -- location logging now goes through Google Drive sync instead.'}),
+            status=410,
+            mimetype="application/json",
+        )
 
 
     def __calc_map_center(self, lat_list, lon_list):
@@ -1693,6 +1676,7 @@ class FlaskApp(FlaskView):
             return Response(response= jsonpickle.encode({'error': 'false'}), status=200, mimetype="application/json")
 
     @route('/execute_delete', methods=['POST'])
+    @authelia_required
     def execute_delete(self):
         print('deleting')
         print(request)
@@ -1716,31 +1700,50 @@ class FlaskApp(FlaskView):
 
 
     @route('/log_flight', methods=['POST', 'GET'])
+    @authelia_required
     def log_flight(self):
         test = False
         data_file = '/data/tmp_flight.kml'
 
         if request.method == 'POST':
-            url = request.form['flight_kml']
+            # FlightAware now puts a Cloudflare JS challenge in front of
+            # the google_earth/KML export URL specifically (the plain
+            # /live/flight/<id> page still loads fine without one) --
+            # confirmed directly: the server-side urlopen() fetch below
+            # gets back a "managed challenge" page (cf_chl_opt, "Enable
+            # JavaScript and cookies to continue"), not the KML, and
+            # there's no header that gets a plain script past that. A
+            # real browser clears the challenge transparently, so the
+            # upload field lets the user download the KML themselves
+            # (FlightAware's own page for that URL still offers it) and
+            # hand the file straight to the existing parser below,
+            # skipping the now-broken server-side fetch entirely.
+            uploaded_file = request.files.get('flight_kml_file')
+            url = request.form.get('flight_kml', '').strip()
 
-            if not test:
-                if 'flightaware.com' not in url:
-                    return render_template('flight_log_form.html', message=f'Non flightaware url: {url}')
+            if uploaded_file and uploaded_file.filename:
+                uploaded_file.save(data_file)
+            elif url:
+                if not test:
+                    if 'flightaware.com' not in url:
+                        return render_template('flight_log_form.html', message=f'Non flightaware url: {url}')
 
-                try:
-                    req = Request(
-                        url=url,
-                        headers={'User-Agent': 'Mozilla/5.0'}
-                    )
+                    try:
+                        req = Request(
+                            url=url,
+                            headers={'User-Agent': 'Mozilla/5.0'}
+                        )
 
-                except:
-                    return render_template('flight_log_form.html', message=f'Bad url: {url}')
+                    except:
+                        return render_template('flight_log_form.html', message=f'Bad url: {url}')
 
-                webpage = urlopen(req).read()
-                web_decode = webpage.decode('utf-8')
+                    webpage = urlopen(req).read()
+                    web_decode = webpage.decode('utf-8')
 
-                with open(data_file, "w") as file:
-                    print(web_decode, file=file)
+                    with open(data_file, "w") as file:
+                        print(web_decode, file=file)
+            else:
+                return render_template('flight_log_form.html', message='Please paste a FlightAware URL or upload a KML file.')
 
             ##### Now we do this regardless.
             print("Proess")
@@ -1750,10 +1753,12 @@ class FlaskApp(FlaskView):
             with open(data_file, 'r') as fh:
                 data = fh.read()
 
-            data = xmltodict.parse(data)
-    
-            when = data['kml']['Document']['Placemark'][2]['gx:Track']['when']
-            where = data['kml']['Document']['Placemark'][2]['gx:Track']['gx:coord']
+            try:
+                data = xmltodict.parse(data)
+                when = data['kml']['Document']['Placemark'][2]['gx:Track']['when']
+                where = data['kml']['Document']['Placemark'][2]['gx:Track']['gx:coord']
+            except Exception:
+                return render_template('flight_log_form.html', message="Couldn't parse that as a FlightAware KML file -- make sure it's the Google Earth / KML export, not a different file.")
 
             assert len(when) == len(where)
 
