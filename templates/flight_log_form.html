@@ -1,22 +1,209 @@
+<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/example.css') }}">
+  <title>Log Flight</title>
+  <style>
+    html, body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #fff;
+    }
 
-<div class="top-right-nav">
-  <a href="/logout" class="logout-btn">Logout</a>
-</div>
+    .top-bar {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 0.4rem;
+      background: #fff;
+      padding: 0.4rem 0.5rem;
+      box-sizing: border-box;
+    }
 
-<form action="{{ url_for('FlaskApp:log_flight') }}" method="post" enctype="multipart/form-data">
+    .top-bar .btn,
+    .top-bar .logout-btn {
+      position: static;
+      flex: 1 1 0;
+      min-width: 0;
+      width: auto;
+      margin: 0;
+      padding: 8px 4px;
+      font-size: 0.8rem;
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+    }
+
+    .flight-content {
+      max-width: 520px;
+      margin: 1.5rem auto 3rem;
+      padding: 0 1rem;
+    }
+
+    .flight-content h1 {
+      font-size: 1.4rem;
+      margin: 0 0 0.3rem;
+    }
+
+    .flight-content .subtitle {
+      color: #666;
+      font-size: 0.9rem;
+      margin: 0 0 1.4rem;
+      line-height: 1.4;
+    }
+
+    .flight-message {
+      font-size: 0.85rem;
+      color: #b00020;
+      background: #fdecea;
+      border-radius: 6px;
+      padding: 0.6rem 0.8rem;
+      margin-bottom: 1.2rem;
+      line-height: 1.4;
+    }
+
+    .flight-card {
+      border: 1px solid #ddd;
+      border-radius: 10px;
+      padding: 1.2rem;
+      box-sizing: border-box;
+    }
+
+    .flight-field {
+      margin-bottom: 1rem;
+    }
+
+    .flight-field label {
+      display: block;
+      font-weight: bold;
+      font-size: 0.9rem;
+      margin-bottom: 0.4rem;
+    }
+
+    .flight-field input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      font-size: 1rem;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+    }
+
+    .flight-field input[type="text"]:focus {
+      outline: none;
+      border-color: #1a5fb4;
+    }
+
+    .flight-divider {
+      display: flex;
+      align-items: center;
+      text-align: center;
+      color: #999;
+      font-size: 0.8rem;
+      margin: 1.2rem 0;
+    }
+
+    .flight-divider::before,
+    .flight-divider::after {
+      content: "";
+      flex: 1;
+      border-bottom: 1px solid #e3e3e3;
+    }
+
+    .flight-divider::before { margin-right: 0.6rem; }
+    .flight-divider::after { margin-left: 0.6rem; }
+
+    .flight-hint {
+      font-size: 0.8rem;
+      color: #666;
+      line-height: 1.4;
+      margin-bottom: 0.6rem;
+    }
+
+    .flight-field input[type="file"] {
+      width: 100%;
+      box-sizing: border-box;
+      font-size: 0.85rem;
+    }
+
+    .flight-submit {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      position: static;
+      margin: 0.4rem 0 0;
+      padding: 12px;
+      font-size: 1rem;
+      border: none;
+      border-radius: 6px;
+      background: #1a5fb4;
+      color: #fff;
+      cursor: pointer;
+    }
+
+    .flight-submit:hover {
+      background: #164a8f;
+    }
+
+    @media (min-width: 640px) {
+      .flight-content {
+        margin-top: 2.5rem;
+      }
+
+      .flight-submit {
+        width: auto;
+        padding: 12px 28px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <a class='btn' href="counties">Counties</a>
+    <a class='btn' href="states">States</a>
+    <a class='btn' href="countries">Countries</a>
+    <a class='btn' href="/">Map</a>
+    <a href="/logout" class="logout-btn">Logout</a>
+  </div>
+
+  <div class="flight-content">
+    <h1>Log a Flight</h1>
+    <p class="subtitle">Paste a FlightAware link, or upload its KML export directly.</p>
+
     {% if message %}
-    {{message}}</br>
-    Please try again</br>
+    <div class="flight-message">{{ message }} Please try again.</div>
     {% endif %}
-    FlightAware URL:</br>
-    <input type="text" name="flight_kml" placeholder="https://www.flightaware.com/live/flight/.../google_earth" size="60">
-    </br></br>
-    ...or, if FlightAware shows a "verify you are human" page for that URL,
-    download the KML yourself and upload it here instead (on Android,
-    it's usually in Downloads -- tap "Downloads" in the picker below if
-    it opens to Recent instead):</br>
-    <input type="file" name="flight_kml_file" accept=".kml,application/vnd.google-earth.kml+xml,text/xml,application/xml">
-    </br></br>
-    <input type="submit">
-</form>
 
+    <div class="flight-card">
+      <form action="{{ url_for('FlaskApp:log_flight') }}" method="post" enctype="multipart/form-data">
+        <div class="flight-field">
+          <label for="flight_kml">FlightAware URL</label>
+          <input type="text" id="flight_kml" name="flight_kml" placeholder="https://www.flightaware.com/live/flight/.../google_earth">
+        </div>
+
+        <div class="flight-divider">or</div>
+
+        <div class="flight-field">
+          <label for="flight_kml_file">Upload a KML file</label>
+          <p class="flight-hint">
+            If FlightAware shows a "verify you are human" page for that URL,
+            download the KML yourself and upload it here instead. On Android,
+            it's usually in Downloads &mdash; tap "Downloads" in the picker
+            below if it opens to Recent instead.
+          </p>
+          <input type="file" id="flight_kml_file" name="flight_kml_file" accept=".kml,application/vnd.google-earth.kml+xml,text/xml,application/xml">
+        </div>
+
+        <button type="submit" class="flight-submit">Log Flight</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
