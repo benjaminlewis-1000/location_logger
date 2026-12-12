@@ -16,6 +16,30 @@
 
      {{map.html}}
 
+      {% if bounds_sw and bounds_ne %}
+      <script type="text/javascript">
+        // __calc_map_center's server-side zoom is only ever a rough
+        // initial guess (see its own comment in serve_flask_interface.py)
+        // -- it has no way to know the real browser's map div size, so
+        // it can leave part of a wide-spanning range (e.g. opposite
+        // sides of the globe) off-screen, especially on a narrow phone.
+        // fitBounds() runs client-side against the map's *actual*
+        // rendered dimensions, so it corrects this for real instead of
+        // guessing. Runs after the flask_googlemaps-generated script's
+        // own window-load listener (registered first, earlier in the
+        // document, and synchronous once it fires), so {{ map.varname }}
+        // is already assigned by the time this listener runs.
+        window.addEventListener('load', function() {
+          if (typeof {{ map.varname }} === 'undefined' || !{{ map.varname }}) return;
+          var bounds = new google.maps.LatLngBounds(
+            new google.maps.LatLng({{ bounds_sw.lat }}, {{ bounds_sw.lng }}),
+            new google.maps.LatLng({{ bounds_ne.lat }}, {{ bounds_ne.lng }})
+          );
+          {{ map.varname }}.fitBounds(bounds);
+        });
+      </script>
+      {% endif %}
+
       {% if delete  is sameas true %}
        <form class="form-inline" action="/execute_delete", method=post>
           <input type=hidden value={{ request.args.get('start_date') }} name=start_date >
