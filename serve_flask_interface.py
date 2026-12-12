@@ -1583,11 +1583,28 @@ class FlaskApp(FlaskView):
 
             c_lat, c_lon, zoom = self.__calc_map_center(data_lats, data_lons)
 
+            # __calc_map_center's zoom is a single diagonal-distance
+            # heuristic against a hardcoded 800px assumption -- it has no
+            # idea how wide the browser's actual map div is, so it's only
+            # ever a reasonable *initial* guess. That mismatch is mostly
+            # invisible for a geographically compact range, but for a
+            # wide one (e.g. a trip to Greece alongside months of normal
+            # San Diego-area points) the true required zoom depends on
+            # the real viewport's aspect ratio -- most visibly wrong on a
+            # narrow phone screen, where the assumed 800px overstates the
+            # actual width by a lot. bounds_sw/bounds_ne let the client
+            # correct this for real via Google Maps' own fitBounds(),
+            # which already knows the map div's true rendered size.
+            bounds_sw = {'lat': min(data_lats), 'lng': min(data_lons)}
+            bounds_ne = {'lat': max(data_lats), 'lng': max(data_lons)}
+
         else:
             zoom = 3
             polyline_path = []
             c_lat = 45
             c_lon = -85
+            bounds_sw = None
+            bounds_ne = None
 
         if 'points' in vals:
             sndmap = Map(
@@ -1607,7 +1624,7 @@ class FlaskApp(FlaskView):
                 markers=markers
             )
 
-            return render_template('mapview.html', map=sndmap, start=start_datetime, end=end_datetime, delete=False, points=True)
+            return render_template('mapview.html', map=sndmap, start=start_datetime, end=end_datetime, delete=False, points=True, bounds_sw=bounds_sw, bounds_ne=bounds_ne)
         else:
             # print(polyline_path)
 
@@ -1635,7 +1652,7 @@ class FlaskApp(FlaskView):
             )
 
             print(plinemap)
-            return render_template('mapview.html', map=plinemap, start=start_datetime, end=end_datetime, delete=False, points=False)
+            return render_template('mapview.html', map=plinemap, start=start_datetime, end=end_datetime, delete=False, points=False, bounds_sw=bounds_sw, bounds_ne=bounds_ne)
 
 
 
