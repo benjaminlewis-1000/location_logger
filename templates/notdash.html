@@ -565,8 +565,13 @@
   </div>
 
   <!-- Year slider: "Up to" (cumulative, visited by year X) or "Only"
-       (visited in exactly year X) -- see applyYearFilter below. -->
-  {% if mapbox_bounds_json %}
+       (visited in exactly year X) -- see applyYearFilter below. Gated
+       separately from mapbox_bounds_json itself: /countries also sets
+       mapbox_bounds_json now (see its own comment, server-side) purely
+       to enable the resize-recovery refit below, but has no year data
+       (binary visited/unvisited, not a year gradient) -- it would
+       otherwise get an empty, broken slider for free. -->
+  {% if show_year_slider %}
   <div class="year-slider-bar">
     <div class="year-mode-toggle" id="yearModeToggle">
       <button type="button" class="year-mode-btn active" data-mode="cumulative">Up to</button>
@@ -751,9 +756,19 @@
         // react() was overwriting its trace straight from stale data).
         var newLayout = JSON.parse(JSON.stringify(chartDiv.layout));
 
-        // Continental map: left at its server-set zoom (3) and full
-        // domain -- it's not being fit to a bounding box, so there's
-        // nothing to correct here.
+        // Continental map: fit its zoom to the real chart div size,
+        // the same way the insets below are fit to their own square
+        // boxes. The server's zoom=3.3 is only a fixed guess tuned for
+        // a typical desktop window -- zoom controls meters-per-pixel,
+        // so a much smaller box (a phone's viewport) always shows a
+        // smaller real-world area than a bigger one at that same
+        // fixed zoom, which is why this looked fine on desktop but too
+        // zoomed in (cropped) on mobile. mapBounds.mapbox (conti_bounds)
+        // was already being sent to the client for exactly this, just
+        // never consumed.
+        if (mapBounds.mapbox && newLayout.mapbox) {
+          newLayout.mapbox.zoom = fitZoom(mapBounds.mapbox, chartW, chartH, 0.85);
+        }
 
         // AK/HI insets: equal-size square boxes, sized as a
         // percentage of the smaller viewport dimension so they scale
