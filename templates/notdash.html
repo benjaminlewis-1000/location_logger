@@ -727,7 +727,16 @@
         var ySpan = mercatorY(bounds[3]) - mercatorY(bounds[1]);
         var zoomX = Math.log2((boxWidthPx * padding * 360) / (lonSpan * 256));
         var zoomY = Math.log2((boxHeightPx * padding * 2 * Math.PI) / (ySpan * 256));
-        return Math.min(zoomX, zoomY);
+        // The formula above assumes the classic 256px-per-tile Web
+        // Mercator convention, but mapbox-gl (what Plotly's
+        // Choroplethmapbox renders through) actually uses 512px tiles
+        // internally, which shifts its zoom numbering by -1 relative to
+        // that convention (same real-world area needs one fewer zoom
+        // level at twice the tile size). Confirmed against a real
+        // device: the computed zoom without this correction left both
+        // coasts cropped, matching exactly "half the ground sample
+        // distance" too zoomed in -- i.e. off by exactly one level.
+        return Math.min(zoomX, zoomY) - 1;
       }
 
       function refitMaps() {
