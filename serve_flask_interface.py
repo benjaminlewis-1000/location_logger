@@ -958,6 +958,7 @@ class FlaskApp(FlaskView):
                 page_title='OwnTracks - Visited Counties',
                 full_bleed_map=True,
                 mapbox_bounds_json=mapbox_bounds_json,
+                show_year_slider=True,
                 route_summary=route_summary)
         # return "<h1>This is my indexpage2</h1>"
 
@@ -1189,7 +1190,18 @@ class FlaskApp(FlaskView):
             more_html=country_cards,
             full_bleed_map=True,
             show_country_bar=True,
-            page_title='OwnTracks - Visited Countries')
+            page_title='OwnTracks - Visited Countries',
+            # No bounds to fit (this page's zoom/center is a deliberate
+            # fixed default, not bounds-derived -- see the comment on
+            # mapbox.zoom above). Still needs a truthy value here so
+            # notdash.html's shared resize-recovery refit actually runs
+            # on this page: without it, nothing redraws the mapbox
+            # subplot once mobile's address-bar-collapse resize settles,
+            # which is the same already-documented cause of the AK/HI
+            # insets briefly vanishing on mobile (see refitMaps's own
+            # comment) -- here it instead left the single world subplot
+            # visibly off-center against the final, settled viewport.
+            mapbox_bounds_json=json.dumps({}))
 
 
     @route('/states')
@@ -1318,7 +1330,8 @@ class FlaskApp(FlaskView):
                 page_title='OwnTracks - Visited States',
                 more_html=state_cards,
                 full_bleed_map=True,
-                mapbox_bounds_json=mapbox_bounds_json)
+                mapbox_bounds_json=mapbox_bounds_json,
+                show_year_slider=True)
 
 
     @route('/Owntracks Profile', methods=['GET'])
