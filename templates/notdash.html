@@ -786,9 +786,17 @@
         // square unless the viewport is square). Once the box is a
         // known square, the same fitZoom used above just works -- it
         // already picks whichever axis (lon or lat) is the tighter
-        // constraint. A looser padding (more margin) than the
-        // continental map's default, since a snug fit was clipping
-        // Hawaii's Big Island / Alaska's North Slope.
+        // constraint. This padding (0.9) was doubled from its original
+        // 0.45 at the same time fitZoom() gained its -1 tile-convention
+        // correction above: the original low padding was itself
+        // unknowingly compensating for that same missing correction
+        // (a lower padding pretends the box is smaller, which also
+        // zooms out further), so leaving it at 0.45 once fitZoom was
+        // fixed properly would have applied the fix twice, zooming the
+        // insets out far more than intended -- confirmed on a real
+        // device. 0.9 (vs. the continental map's 0.85) keeps slightly
+        // more margin, consistent with the original rationale (a snug
+        // fit was clipping Hawaii's Big Island / Alaska's North Slope).
         var squarePx = Math.min(chartW, chartH) * 0.20;
         var marginPx = squarePx * 0.08;
         var insets = [
@@ -800,7 +808,7 @@
           var x0 = inset.x0, x1 = inset.x0 + squarePx;
           var y0 = marginPx, y1 = marginPx + squarePx;
           newLayout[inset.key].domain = {x: [x0 / chartW, x1 / chartW], y: [y0 / chartH, y1 / chartH]};
-          newLayout[inset.key].zoom = fitZoom(inset.bounds, squarePx, squarePx, 0.45);
+          newLayout[inset.key].zoom = fitZoom(inset.bounds, squarePx, squarePx, 0.9);
         });
 
         return Plotly.react('chart', chartDiv.data, newLayout, config);
