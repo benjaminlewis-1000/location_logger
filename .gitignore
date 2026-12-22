@@ -7,3 +7,7 @@ __pycache__
 Records.json
 *.bak
 *.swp
+
+# Real coordinates and personal notes -- this repo is public.
+config_files/private_places.json
+*.private.md
