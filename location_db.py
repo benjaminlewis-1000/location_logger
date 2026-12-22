@@ -61,7 +61,7 @@ class locationDB:
                 Column('name', String),
                 Column('state', String),
                 Column('visited', Boolean),
-                Column('year', Integer)
+                Column('year', Integer, default=-1)
             )
 
         self.world_countries = Table('countries', metadata,
@@ -534,7 +534,7 @@ class locationDB:
         # one place that decision is made, so no caller has to remember to.
         self.record_county_visit_year(county_fips, update_year)
 
-        if update_year <= visit_year and visited:
+        if visited and visit_year is not None and update_year <= visit_year:
             # print("No update")
             pass
         else:

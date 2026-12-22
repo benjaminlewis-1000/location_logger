@@ -514,7 +514,6 @@ class FlaskApp(FlaskView):
         cls.colorscale_county[0] = 'rgba(0,0,0,0)'
 
         cls.template = None
-        cls.compute_running = False
         cls.num_counties_visited = 0
         tmp = cls.database.get_county_visits_dataframe()
         cls.num_counties = len(tmp)
@@ -609,7 +608,6 @@ class FlaskApp(FlaskView):
 
     def __precompute_graph(self):
 
-        self.compute_running = True
         self.template = None
 
         county_df = self.database.get_county_visits_dataframe()
@@ -717,7 +715,6 @@ class FlaskApp(FlaskView):
         graphJSON = json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
 
         self.template = graphJSON
-        self.compute_running = False
 
     def _compute_table(self, county_df):
 
@@ -861,13 +858,11 @@ class FlaskApp(FlaskView):
         num_visited = self.database.get_num_counties_visited()
         avg_county_year = self.database.get_average_visit_year()
 
-        if not self.compute_running and (num_visited != self.num_counties_visited or avg_county_year != self.avg_county_year): # or self.template is None:
-            # Kick it off again.
+        # No template yet means a fresh start, or that the last attempt
+        # failed partway.
+        if self.template is None or num_visited != self.num_counties_visited or avg_county_year != self.avg_county_year:
             print("Recomputing")
             self.__precompute_graph()
-
-        while self.template is None:
-            time.sleep(0.25)
 
         visited_string = f' - {num_visited}/{self.num_counties} | {num_visited / self.num_counties * 100:.2f}%'
 
@@ -1754,7 +1749,6 @@ class FlaskApp(FlaskView):
     @route('/engineering')
     @authelia_required
     def serve_engineering(self):
-        # No link to this page anywhere in the nav -- URL-only, by design.
         progress = self.database.get_processing_progress()
         # Computed here, not as {{ request.url_root }} in the template --
         # see _external_base_url().
