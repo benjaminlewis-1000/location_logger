@@ -1,4 +1,5 @@
 
+import json
 import os
 import numpy as np
 
@@ -55,72 +56,27 @@ non_continental_fips_prefixes = ['02', '15', '72', '78', '66', '60', '69']
 # cronjob_backup.sh.
 backup_dir = '/backups'
 
-# These won't capture the entire county, but are designed
-# to get the bulk of the points from the county.
-# Doesn't have to be all of a county, it can just be a 
-# designated area. Should be contained in a county, though.
-frequent_counties = [
-    {"Name": "Greene",
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0,
-     "BotLat": 0.0},
-    {"Name": "Clark",
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0,
-     "BotLat": 0.0},
-    {"Name": "Montgomery", # Verified
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0, 
-     "BotLat": 0.0},
-    {"Name": "Warren",
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0, 
-     "BotLat": 0.0},
-    {"Name": "Utah",
-     "State": "UT",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0, 
-     "BotLat": 0.0},
-    {"Name": "Salt Lake",
-     "State": "UT",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0, 
-     "BotLat": 0.0},
-]
+# Bounding boxes for places visited often, kept out of git because this
+# repo is public (see private_places.example.json for the format). None
+# of it is required: with the file missing, add_county_visits.py just
+# does a full county lookup for every point, which is slower.
+#
+# frequent_counties/frequent_areas won't capture an entire county, but
+# are designed to get the bulk of the points from it. Each box should be
+# contained in a single county, since only the latest point per year in a
+# box gets a real lookup.
+private_places_file = os.path.join(config_dir, 'private_places.json')
+if os.path.exists(private_places_file):
+    with open(private_places_file) as f:
+        _private_places = json.load(f)
+else:
+    print(f"{private_places_file} not found -- continuing without frequent-place shortcuts")
+    _private_places = {}
 
-# These are not counties, but are areas/borders that are frequented enough.
-frequent_areas = [
-    {"Name": "AreaB", # Not exact, but I'm positive I go to Montgomery frequently enough.
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0,
-     "BotLat": 0.0},
-    {"Name": "AreaA", 
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0,
-     "BotLat": 0.0},
-    {"Name": "Green County Line", # Not exact, but again, positive that I'll be in both counties.
-     "State": "OH",
-     "LeftLon": 0.0,
-     "TopLat": 0.0,
-     "RightLon": 0.0, 
-     "BotLat": 0.0 }
-     ]
-
-frequent_counties += frequent_areas
+# {"LeftLon", "RightLon", "TopLat", "BotLat"} or None. Used by
+# addpoints_google_takeout.py to thin out points logged at home.
+home_box = _private_places.get('home_box')
+frequent_counties = _private_places.get('frequent_counties', []) + _private_places.get('frequent_areas', [])
 
 for ff in frequent_counties:
     expected = set(['Name', 'State', 'LeftLon', 'TopLat', 'RightLon', 'BotLat'])

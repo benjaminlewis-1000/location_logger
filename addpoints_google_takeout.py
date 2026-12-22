@@ -142,10 +142,9 @@ if __name__ == "__main__":
 
             # Exclude locations around my home. Get one single 
             # point included, and then no more. 
-            if lon > 0.0 and \
-                lon < 0.0 and \
-                lat < 0.0 and \
-                lat > 0.0:
+            hb = config.home_box
+            if hb and hb['LeftLon'] < lon < hb['RightLon'] and \
+                hb['BotLat'] < lat < hb['TopLat']:
                 print("Home!", lat, lon, last_was_home)
                 if last_was_home:
                     continue
@@ -197,6 +196,5 @@ if __name__ == "__main__":
         #     lat = float(data.group(2))
         #     lon = float(data.group(3))
         #     alt = float(data.group(4))
-        #https://owntracks.exploretheworld.tech/log?utc=0&lat=0.0&lon=0.0&battery=-1&accuracy=-1&dev_id=ben&source=hist&altitude=0
 
 

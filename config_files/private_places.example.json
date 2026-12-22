@@ -1,0 +1,19 @@
+{
+  "home_box": {
+    "LeftLon": -100.1,
+    "RightLon": -100.0,
+    "TopLat": 40.1,
+    "BotLat": 40.0
+  },
+  "frequent_counties": [
+    {
+      "Name": "Example",
+      "State": "KS",
+      "LeftLon": -100.5,
+      "TopLat": 40.5,
+      "RightLon": -100.0,
+      "BotLat": 40.0
+    }
+  ],
+  "frequent_areas": []
+}
