@@ -86,15 +86,15 @@ class CountyAdder(object):
         if self.alldata is None:
             exit()
 
+        self.drop_unusable_rows()
+
         self.utc_index = self.alldata.utc.to_numpy()
 
         self.alldata['simple_speed'] = 999.0
         self.alldata['averaged_speed'] = 999.0
-        # Same conservative-default reasoning as the two speed columns
-        # above -- calculate_speeds' loop deliberately doesn't touch the
-        # last 5 rows of a batch (see its own range(len(...) - 5)), so
-        # this default has to independently flag those rows as suspect
-        # too, not rely on the speed columns' own defaults doing it.
+        # Placeholders only -- calculate_speeds fills in all three columns
+        # for every row. High on purpose, so that a row it ever missed
+        # would count as a flight rather than as a county visit.
         self.alldata['smoothed_altitude'] = 999999.0
 
         # self.alldata = database.get_debug_subset()
@@ -102,7 +102,7 @@ class CountyAdder(object):
         # self.alldata.at[0, 'county_proc'] = True
 
         # Get points where county_proc is null or False.
-        unprocessed_data = self.alldata[self.alldata.county_proc.isnull() | self.alldata.county_proc == False]
+        unprocessed_data = self.alldata[self.alldata.county_proc != True]
 
         infrequent_unprocessed, latest_in_frequent_counties = self.remove_frequent_counties(unprocessed_data)
 
@@ -130,6 +130,24 @@ class CountyAdder(object):
         self.replay_counties(filtered_points)
         
 
+    def drop_unusable_rows(self):
+        # A row without real coordinates can't be in any county, and would
+        # crash every distance and polygon check below. Since the job always
+        # restarts from the oldest unprocessed row, one such row would stop
+        # all later points from ever being processed. So: mark it processed,
+        # say so in the log, and carry on without it.
+        usable = np.array([location_db.valid_coordinates(lat, lon)
+                           for lat, lon in zip(self.alldata.lat, self.alldata.lon)], dtype=bool)
+        if not usable.all():
+            bad_ids = self.alldata[~usable].id.tolist()
+            print(f"Skipping {len(bad_ids)} position(s) with invalid coordinates, ids: {bad_ids[:20]}")
+            self.database.set_pointlist_county_processed(bad_ids, column=self.processed_column)
+            self.alldata = self.alldata[usable].reset_index(drop=True)
+
+        # A missing altitude is no reason to lose the visit -- count it as
+        # ground level and let the two speed checks decide.
+        self.alldata['altitude'] = pd.to_numeric(self.alldata['altitude'], errors='coerce').fillna(0)
+
     def add_one_off_point(self, point_df_entry):
         # This is for the latest_in_frequent_counties variables.
 
@@ -138,9 +156,12 @@ class CountyAdder(object):
         year = point_df_entry.datetime.year
         id_num = int(point_df_entry.id)
 
+        # Can be empty: a hand-drawn box may reach past every county, e.g.
+        # over water.
         county_lookup = self._look_up_county(lat, lon)
-        new_county_pair = (str(county_lookup['GEO_ID'].item()), year)
-        self.visit_recorder(new_county_pair)
+        if len(county_lookup) > 0:
+            new_county_pair = (str(county_lookup['GEO_ID'].item()), year)
+            self.visit_recorder(new_county_pair)
         # Set as processed regardless.
         self.database.set_point_county_processed(id_num, column=self.processed_column)
 
@@ -160,9 +181,7 @@ class CountyAdder(object):
         inst_speed_col = infrequent_array.columns.get_loc('simple_speed')
         alt_col = infrequent_array.columns.get_loc('smoothed_altitude')
 
-        # for rownum in range(len(infrequent_array)):
-        # tqdm(range(0, len(unprocessed_data)))
-        for rownum in tqdm(range(len(infrequent_array) - 5)):
+        for rownum in tqdm(range(len(infrequent_array))):
             row = infrequent_array.iloc[rownum]
             utc = float(row.utc)
             lat = float(row.lat)
@@ -198,13 +217,21 @@ class CountyAdder(object):
                     
 
             after_sorted = np.argsort(after_vals)
-            n_after_rel_idx = int(after_sorted[-n_away:][0])
-            n_after_absolute_idx = int(utc_after[n_after_rel_idx])
-            n_after_data = self.alldata.iloc[n_after_absolute_idx]
+            if len(after_sorted) == 0:
+                # The newest point so far. Nothing after it to compare
+                # with, so use the point itself: its speed since the
+                # points before it, and its altitude, still count.
+                n_after_data = row
+                after_1_data = row
+                after_1_absolute_idx = None
+            else:
+                n_after_rel_idx = int(after_sorted[-n_away:][0])
+                n_after_absolute_idx = int(utc_after[n_after_rel_idx])
+                n_after_data = self.alldata.iloc[n_after_absolute_idx]
 
-            after_1_rel_idx = int(after_sorted[-1])
-            after_1_absolute_idx = int(utc_after[after_1_rel_idx])
-            after_1_data = self.alldata.iloc[after_1_absolute_idx]
+                after_1_rel_idx = int(after_sorted[-1])
+                after_1_absolute_idx = int(utc_after[after_1_rel_idx])
+                after_1_data = self.alldata.iloc[after_1_absolute_idx]
 
             ############################
             # Calculate average speeds
@@ -218,7 +245,8 @@ class CountyAdder(object):
 
             dist = geopy.distance.geodesic(before_position, after_position).m
             timediff = np.abs(after_time - before_time)
-            speed = dist / timediff
+            # Zero only when this is the single point there is.
+            speed = dist / timediff if timediff > 0 else 1000
 
             infrequent_array.iat[rownum, avg_speed_col] = speed
             
@@ -380,66 +408,3 @@ if __name__ == "__main__":
     # @ # # adder.reset_db()
     # adder.process_points(num_points = 50000)
     adder.iterate_until_done()
-
-'''
-raise NotImplementedError("Need to preprend some processed data if it exists")
-print(f"There are {len(unprocessed_data)} unprocessed points.")
-# data = unprocessed_data[:10000]
-
-# This is used to find the previous point sequentially in the
-# database. 
-
-# Keep track of points that we've already processed into
-# the database. 
-county_ids = set()
-last_county = None
-last_point_year = None
-
-for didx in tqdm(range(0, len(unprocessed_data))):
-# for didx in range(0, len(unprocessed_data)):
-
-    # Get relevant data from the row
-    id0, date0, utc0, lat0, lon0, _, _, _, _ = unprocessed_data.iloc[didx]
-    # Find the closest index. 
-    # Diff between this point's time and every other
-    # time point in the database
-    
-
-    # Index back in to utc_diffs and find the minimum
-    # value of the eligible differences. This will
-    # give an index into utc_eligible, which we then 
-    # have to index back out to absolute terms in utc_diffs. 
-    eligible_idx = np.argmin(utc_diffs[utc_eligible])
-    closest_time_diff = int(utc_diffs[utc_eligible][eligible_idx])
-    # utc_eligible is indices in utc_diffs itself. 
-    closest_time_idx = int(utc_eligible[eligible_idx])
-    # Then get the appropriate row from alldata. 
-    closest_time_data = alldata.iloc[closest_time_idx]
-
-    # And pick that data from that row. Then compute
-    # the distance between the points and the speed. 
-    id1, date1, utc1, lat1, lon1, _, _, _, _ = closest_time_data
-    considered_coord = (lat0, lon0) # data[didx][1], data[didx][2])
-    coord2 = (lat1, lon1) # data[didx + 1][1], data[didx + 1][2])
-    dist = geopy.distance.geodesic(considered_coord, coord2).m
-    # print(dist)
-    timediff = utc0 - utc1 # data[didx + 1][3] - data[didx][3]
-    
-    assert timediff >= 0 
-
-    # Shouldn't happen, since we asked for utc_diffs > 0
-    if timediff == 0:
-        database.set_point_county_processed(id0)
-        continue
-
-    speed = dist / timediff
-    unprocessed_data.at[didx, 'simple_speed']  = speed
-
-    # speeds.pop(0)
-    # speeds.append(speed)
-    # mean_spd = np.mean(speeds)
-
-    # # print(speed, mean_spd, timediff, dist, closest_time_idx)
-
-print(database.get_num_counties_visited(), 'counties visited')
-'''

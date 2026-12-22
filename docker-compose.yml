@@ -22,13 +22,28 @@ services:
     command:
       sh  /project/config_files/startup.sh
     volumes:
-      - '/app/node_modules'
       - /mnt/fast_storage/appdata/location_tracks:/data
       - /mnt/fast_storage/backups/owntracks:/backups
       - /home/benjamin/docker_via_tunnels/location_track/:/project
     networks:
       - traefik_proxy
     restart: always
+    # A tiny process manager as process 1, which cleans up after finished
+    # cron jobs, so that gunicorn doesn't have to.
+    init: true
+    # Shows in `docker ps`. Docker doesn't restart an unhealthy container by
+    # itself; a web server that dies outright does restart (startup.sh).
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import http.client as h; c = h.HTTPConnection('localhost', 5000, timeout=25); c.request('GET', '/'); assert c.getresponse().status < 500"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - TZ=America/New_York
 

@@ -1,6 +1,7 @@
-1,21,41 * * * * bash /etc/periodic/cronjob_15_min.sh
-0 * * * * bash /etc/periodic/cronjob_daily.sh
-*/20 * * * * bash /etc/periodic/cronjob_gdrive_sync.sh
-17 3 * * * bash /etc/periodic/cronjob_tsp_routes.sh
-5 2 * * * bash /etc/periodic/cronjob_backup.sh
-
+# The redirect sends each job's output, errors included, to the container
+# log (`docker logs`). Cron otherwise throws it away.
+1,21,41 * * * * bash /etc/periodic/cronjob_15_min.sh >> /proc/1/fd/1 2>&1
+0 * * * * bash /etc/periodic/cronjob_daily.sh >> /proc/1/fd/1 2>&1
+*/20 * * * * bash /etc/periodic/cronjob_gdrive_sync.sh >> /proc/1/fd/1 2>&1
+17 3 * * * bash /etc/periodic/cronjob_tsp_routes.sh >> /proc/1/fd/1 2>&1
+5 2 * * * bash /etc/periodic/cronjob_backup.sh >> /proc/1/fd/1 2>&1

@@ -53,7 +53,6 @@ RUN chmod a+x /etc/periodic/cronjob_backup.sh
 ADD config_files/cron-config /etc/cron.d/cron-config
 RUN chmod 0644 /etc/cron.d/cron-config
 RUN crontab /etc/cron.d/cron-config
-RUN touch /var/log/cron.log
 
 #######################
 # Add the startup file

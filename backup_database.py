@@ -34,8 +34,23 @@ def _snapshot_to_tmp(tmp_path):
         source.close()
 
 
+def _publish(write_to, dest_path):
+    # Written under a temporary name in the same folder, then renamed in
+    # one step. A backup that stops halfway (full disk, container restart)
+    # therefore never sits there under a real backup's name -- where it
+    # would look fine, and push a good one out of the retention count.
+    # _prune ignores the temporary name: it doesn't start with "location_".
+    tmp_dest = os.path.join(os.path.dirname(dest_path), f'.partial_{os.path.basename(dest_path)}')
+    try:
+        write_to(tmp_dest)
+        os.replace(tmp_dest, dest_path)
+    finally:
+        if os.path.exists(tmp_dest):
+            os.remove(tmp_dest)
+
+
 def _compress(tmp_path, dest_path):
-    subprocess.run(['zstd', '-f', tmp_path, '-o', dest_path], check=True)
+    _publish(lambda out: subprocess.run(['zstd', '-f', tmp_path, '-o', out], check=True), dest_path)
 
 
 def _prune(directory, keep):
@@ -53,6 +68,13 @@ def main():
     os.makedirs(daily_dir, exist_ok=True)
     os.makedirs(weekly_dir, exist_ok=True)
 
+    # Half-written files from a run that was killed outright (power cut,
+    # container restart). Safe: cron's lock allows one backup at a time.
+    for folder in (config.backup_dir, daily_dir, weekly_dir):
+        for name in os.listdir(folder):
+            if name.startswith(('.tmp_location_', '.partial_location_')):
+                os.remove(os.path.join(folder, name))
+
     today = datetime.datetime.now(datetime.timezone.utc)
     filename = f'location_{today.strftime("%Y-%m-%d")}.sqlite.zst'
     daily_path = os.path.join(daily_dir, filename)
@@ -66,7 +88,7 @@ def main():
             os.remove(tmp_path)
 
     if today.weekday() == WEEKLY_PROMOTION_WEEKDAY:
-        shutil.copy2(daily_path, os.path.join(weekly_dir, filename))
+        _publish(lambda out: shutil.copy2(daily_path, out), os.path.join(weekly_dir, filename))
 
     _prune(daily_dir, DAILY_RETENTION)
     _prune(weekly_dir, WEEKLY_RETENTION)
@@ -75,4 +97,9 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as e:
+        # Cron sends this to the container log -- see cron-config.
+        print(f'BACKUP FAILED: {e!r}')
+        raise

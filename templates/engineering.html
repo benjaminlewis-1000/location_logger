@@ -363,7 +363,22 @@
         return new Date(epochSeconds * 1000).toLocaleString(undefined, {timeZoneName: 'short'});
       }
 
+      // Asks again 5 seconds after the last answer arrived, not every 5
+      // seconds regardless, so a slow server never gets a queue of these.
+      // Stops while the tab is hidden and resumes when it's shown again.
+      var pollTimer = null;
+      var pollInFlight = false;
+
+      function schedulePoll(delayMs) {
+        clearTimeout(pollTimer);
+        if (pollInFlight || document.hidden) return;
+        pollTimer = setTimeout(poll, delayMs);
+      }
+
+      document.addEventListener('visibilitychange', function() { schedulePoll(0); });
+
       function poll() {
+        pollInFlight = true;
         fetch('/engineering_status', {credentials: 'same-origin'})
           .then(function(resp) { return resp.json(); })
           .then(function(data) {
@@ -379,10 +394,14 @@
           .catch(function(err) {
             console.error('engineering status poll failed:', err);
             document.getElementById('last-updated').textContent = 'Update failed -- retrying...';
+          })
+          .then(function() {
+            pollInFlight = false;
+            schedulePoll(5000);
           });
       }
 
-      setInterval(poll, 5000);
+      schedulePoll(5000);
 
       // --- Google Drive credentials upload ---
       var uploadForm = document.getElementById('gdrive-upload-form');
