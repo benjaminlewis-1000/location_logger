@@ -129,25 +129,6 @@
       border-color: #1a5fb4;
     }
 
-    .flight-divider {
-      display: flex;
-      align-items: center;
-      text-align: center;
-      color: #999;
-      font-size: 0.8rem;
-      margin: 1.2rem 0;
-    }
-
-    .flight-divider::before,
-    .flight-divider::after {
-      content: "";
-      flex: 1;
-      border-bottom: 1px solid #e3e3e3;
-    }
-
-    .flight-divider::before { margin-right: 0.6rem; }
-    .flight-divider::after { margin-left: 0.6rem; }
-
     .flight-hint {
       font-size: 0.8rem;
       color: #666;
@@ -207,7 +188,7 @@
 
   <div class="flight-content">
     <h1>Log a Flight</h1>
-    <p class="subtitle">Paste a FlightAware link, or upload its KML export directly.</p>
+    <p class="subtitle">Upload a FlightAware KML export.</p>
 
     {% if message %}
     <div class="flight-message">{{ message }} Please try again.</div>
@@ -216,21 +197,14 @@
     <div class="flight-card">
       <form action="{{ url_for('FlaskApp:log_flight') }}" method="post" enctype="multipart/form-data">
         <div class="flight-field">
-          <label for="flight_kml">FlightAware URL</label>
-          <input type="text" id="flight_kml" name="flight_kml" placeholder="https://www.flightaware.com/live/flight/.../google_earth">
-        </div>
-
-        <div class="flight-divider">or</div>
-
-        <div class="flight-field">
           <label for="flight_kml_file">Upload a KML file</label>
           <p class="flight-hint">
-            If FlightAware shows a "verify you are human" page for that URL,
-            download the KML yourself and upload it here instead. On Android,
-            it's usually in Downloads &mdash; tap "Downloads" in the picker
-            below if it opens to Recent instead.
+            On the flight's FlightAware page, download the Google Earth (KML)
+            file, then choose it here. On Android, it's usually in Downloads
+            &mdash; tap "Downloads" in the picker below if it opens to Recent
+            instead.
           </p>
-          <input type="file" id="flight_kml_file" name="flight_kml_file" accept=".kml,application/vnd.google-earth.kml+xml,text/xml,application/xml">
+          <input type="file" id="flight_kml_file" name="flight_kml_file" required accept=".kml,application/vnd.google-earth.kml+xml,text/xml,application/xml">
         </div>
 
         <button type="submit" class="flight-submit">Log Flight</button>

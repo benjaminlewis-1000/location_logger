@@ -1,7 +1,6 @@
 # Using graph_objects
 
 from datetime import datetime, timedelta, date, timezone
-from urllib.request import Request, urlopen
 from urllib.parse import urlencode, quote, urlparse
 from dotenv import load_dotenv
 from flask import Flask, render_template, Response, request, redirect, url_for, abort, make_response
@@ -10,7 +9,6 @@ from flask_cors import CORS, cross_origin
 from flask_googlemaps import GoogleMaps, Map
 from json import dumps
 from plotly import utils
-from urllib.request import urlopen
 from functools import wraps
 import config
 import requests
@@ -31,33 +29,20 @@ import plotly.graph_objects as go
 from shapely.geometry import mapping, shape
 from shapely.ops import transform as shapely_transform
 import re
-import requests
 import subprocess
 import time
 import xmltodict
 import dateutil.parser
-import pytz
-from flask_httpauth import HTTPBasicAuth
-# from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
 
-# auth = HTTPBasicAuth()
-
-# password = os.environ['PASSWORD']
-# users = {
-#     "admin": generate_password_hash(password),
-#     "benjamin": generate_password_hash(password),
-# }
-
-# @auth.verify_password
-# def verify_password(username, password):
-#     if username in users and \
-#            check_password_hash(users.get(username), password):
-#        return username
+# Largest request body accepted, in bytes. Nothing legitimate comes close:
+# the biggest real uploads are a FlightAware KML and the gdrive
+# credentials tar. Reading a larger one stops with a 413.
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 
 AUTHELIA_URL='https://auth.exploretheworld.tech'
 
@@ -92,11 +77,6 @@ def _clean_redirect_target():
     # previous redirect URL into the new one, and the URL grows without
     # bound on repeated failures until it exceeds the server's request
     # line limit.
-    #
-    # request.base_url, not used here -- see _external_base_url()'s own
-    # comment for why that's broken under real ProxyFix-rewritten
-    # traffic. This is the highest-impact of the three known-affected
-    # call sites, since authelia_required wraps nearly every route.
     base = f"{_external_base_url()}{request.path}"
     other_args = request.args.to_dict()
     other_args.pop('rd', None)
@@ -109,7 +89,7 @@ def _rate_limited(min_interval_seconds):
     # cross-process coordination needed since this app runs single-
     # worker gunicorn everywhere (no -w/--workers flag anywhere in
     # startup.sh). Only meant for the one route that has to be public
-    # (/app_properties -- GPSLogger's URL-fetch can't do a browser
+    # (/Owntracks Profile -- GPSLogger's URL-fetch can't do a browser
     # Authelia login), not a general-purpose mechanism.
     def decorator(f):
         last_seen = {}
@@ -133,17 +113,23 @@ def _rate_limited(min_interval_seconds):
 
 
 def _external_base_url():
-    # NOT request.url_root/request.base_url -- confirmed empirically
-    # that Werkzeug 3.1.8's Request.host (and anything built from it)
-    # comes back empty specifically when ProxyFix has actually rewritten
-    # the host from X-Forwarded-Host, even though ProxyFix correctly
-    # writes the right value into environ['HTTP_HOST'] itself (verified
-    # directly: request.environ['HTTP_HOST'] is correct, request.host is
-    # not, only when there's something for ProxyFix to rewrite -- with
-    # no forwarding headers at all, request.host works fine, which is
-    # what let this go unnoticed elsewhere in the app so far). Reading
-    # the environ value directly sidesteps the bug entirely.
-    return f"{request.scheme}://{request.environ.get('HTTP_HOST', request.host)}"
+    # This app's own public address, from WEBAPP_DOMAIN in .env -- never
+    # from the request. The Host/X-Forwarded-Host headers are whatever
+    # the caller says they are, and this value decides where people are
+    # sent after logging in, which site Authelia checks permissions for,
+    # and which address goes into the phone's config file.
+    #
+    # (Also avoids Werkzeug 3.1.8's Request.host, and everything built on
+    # it like request.base_url/url_root, coming back empty once ProxyFix
+    # has rewritten the host -- i.e. on every real request here.)
+    return f"https://{webapp_domain}"
+
+
+def _login_url(return_to):
+    # return_to has to be encoded: otherwise the first '&' in it (e.g.
+    # /?start=...&end=...) ends the rd= value, and everything after it is
+    # lost on the way back from the login page.
+    return f"{AUTHELIA_URL}/?rd={quote(return_to, safe='')}"
 
 
 def _escape_properties_value(value):
@@ -192,11 +178,11 @@ def authelia_required(f):
         if not authelia_cookie:
             # 2. Redirect to Authelia if no cookie is found
             # 'rd' tells Authelia where to return the user after login
-            return redirect(f"{AUTHELIA_URL}/?rd={clean_url}")
+            return redirect(_login_url(clean_url))
 
         # 3. (Optional but Recommended) Verify the cookie with Authelia's API
         # This prevents someone from just making up a fake cookie
-        verify_url = f"{AUTHELIA_URL}/api/verify?rd={clean_url}"
+        verify_url = f"{AUTHELIA_URL}/api/verify?rd={quote(clean_url, safe='')}"
         try:
             # allow_redirects=False: we only care about the status code here.
             # Following Authelia's own redirect chain server-side was the
@@ -211,7 +197,7 @@ def authelia_required(f):
             # confirmed via Authelia's own logs (same fix already applied
             # to prod's serve_flask_interface.py).
             headers = {
-                'X-Forwarded-Host': request.environ.get('HTTP_HOST', request.host),
+                'X-Forwarded-Host': webapp_domain,
                 'X-Forwarded-Proto': 'https',
                 'X-Original-URL': f"{_external_base_url()}{request.path}",
             }
@@ -232,7 +218,7 @@ def authelia_required(f):
                 return render_template('access_denied.html', logout_url=f"/logout?rd={quote(clean_url, safe='')}"), 403
             if response.status_code != 200:
                 # Cookie exists but Authelia says it's expired or logged out
-                return redirect(f"{AUTHELIA_URL}/?rd={clean_url}")
+                return redirect(_login_url(clean_url))
 
         except requests.exceptions.RequestException:
             # If Authelia is down, fail safe and deny access
@@ -252,7 +238,9 @@ def api_key_required(f):
     def decorated_function(*args, **kwargs):
         expected = os.environ.get('LOCATION_API_KEY')
         provided = request.headers.get('X-API-Key', '')
-        if not expected or not hmac.compare_digest(provided, expected):
+        # Compared as bytes: compare_digest raises on a str with any non-
+        # ASCII character in it, which would turn a junk key into a 500.
+        if not expected or not hmac.compare_digest(provided.encode('utf-8'), expected.encode('utf-8')):
             return {'message': 'unauthorized'}, 401
         return f(*args, **kwargs)
     return decorated_function
@@ -389,6 +377,10 @@ def _build_route_summary(route, scope_label):
     return summary
 
 load_dotenv()
+# Bare host name, e.g. owntracks.example.com -- see _external_base_url().
+# Required, so a missing value stops startup instead of quietly building
+# wrong links.
+webapp_domain = os.environ['WEBAPP_DOMAIN'].strip().removeprefix('https://').removeprefix('http://').rstrip('/')
 
 cors = CORS(app, resources={r"/foo": {"origins": "*"}})
 # SESSION_TYPE = 'redis'
@@ -802,6 +794,10 @@ class FlaskApp(FlaskView):
 
         # Filter to a state 
         state_df = county_df[county_df['state'] == state_code]
+        if len(state_df) == 0:
+            # A real abbreviation, but no counties for it in the database
+            # (Puerto Rico, Guam and the other territories).
+            return render_template('404.html', error=f"There is no county map for {state_name}"), 404
         # Get the first two digits of the FIPS code in order to filter down the counties. 
         fips_first_two = state_df['FIPS'].iloc[0][:2]
         # Use that to just get a subset of counties in the GEOJSON
@@ -963,11 +959,11 @@ class FlaskApp(FlaskView):
                 route_summary=route_summary)
         # return "<h1>This is my indexpage2</h1>"
 
-    @route('/log_country', methods=['POST', 'GET'])
+    @route('/log_country', methods=['POST'])
     @authelia_required
     def log_country(self):
         if 'country' not in request.values.keys():
-            return Response(response= jsonpickle.encode({'error': 'Query must by of form "?country=<identifier>"', 'success': False}), status=400, mimetype="application/json")
+            return Response(response= jsonpickle.encode({'error': 'Missing required value "country"', 'success': False}), status=400, mimetype="application/json")
 
         identifier = request.values['country']
         # Checkbox: absent/unchecked when not submitted at all, so
@@ -1143,6 +1139,12 @@ class FlaskApp(FlaskView):
 
         star_lons, star_lats, star_names = [], [], []
         for code in visited_codes:
+            if code not in id_to_geometry:
+                # Some places in countries.csv aren't drawn separately in
+                # the map file (Guadeloupe, French Guiana, Svalbard, ...).
+                # Nothing to put on the map, but they still count and
+                # still get a card in the list below it.
+                continue
             geom = shape(id_to_geometry[code])
             minx, miny, maxx, maxy = geom.bounds
             if math.hypot(maxx - minx, maxy - miny) < TINY_COUNTRY_DIAGONAL_DEGREES:
@@ -1535,31 +1537,12 @@ class FlaskApp(FlaskView):
         else:
             end_datetime = end.strftime('%Y-%m-%d')
 
-        data = self.database.retrieve_points(start_utc = start_utc, end_utc = end_utc)
+        # At most about 100,000 points, evenly sampled, so an all-time range
+        # stays manageable for both the server and the browser.
+        data = self.database.retrieve_points(start_utc = start_utc, end_utc = end_utc, max_points = 100000)
 
         polyline_path = []
         markers = []
-
-        def even_select(N, M):
-            if M > N/2:
-                cut = np.ones(N, dtype=int)
-                q, r = divmod(N, N-M)
-                indices = [q*i + min(i, r) for i in range(N-M)]
-                cut[indices] = False
-            else:
-                cut = np.zeros(N, dtype=int)
-                q, r = divmod(N, M)
-                indices = [q*i + min(i, r) for i in range(M)]
-                cut[indices] = True
-            return cut
-
-        if len(data) > 100000:
-            idcs = even_select(len(data), 100000)
-            idcs = np.where(idcs == 1)[0]
-            data = data.iloc[idcs]
-            print("Subsampled", len(data))
-
-        # Sample the data evenly so that we have a manageable chunk. 
 
         if len(data) > 0:
 
@@ -1572,19 +1555,11 @@ class FlaskApp(FlaskView):
             data_lons = data['lon'].tolist()
             data_ids = data['id'].tolist()
 
-            # request.base_url, not used here -- see _external_base_url()'s
-            # own comment for why that's broken under real ProxyFix-
-            # rewritten traffic. The http->https force-replace is kept
-            # as-is on top, preserving the original defensive behavior
-            # rather than assuming ProxyFix's x_proto rewrite alone is
-            # now sufficient.
-            base_url_https = re.sub('^http:', 'https:', f"{_external_base_url()}{request.path}")
-
             if 'points' in vals:
                 markers = [{'icon': 'http://maps.google.com/mapfiles/ms/icons/green-dot.png', 
                                     'lat': data_lats[ridx], 
                                     'lng': data_lons[ridx],
-                                    'infobox': f'''<form action={base_url_https}execute_delete method="post">
+                                    'infobox': f'''<form action="/execute_delete" method="post">
                                                    <input type=hidden name=id value={data_ids[ridx]}>
                                                    <button type='submit' name='delete' value='Delete'>Delete Point</button>
                                                    </form>
@@ -1639,8 +1614,6 @@ class FlaskApp(FlaskView):
 
             return render_template('mapview.html', map=sndmap, start=start_datetime, end=end_datetime, delete=False, points=True, bounds_sw=bounds_sw, bounds_ne=bounds_ne)
         else:
-            # print(polyline_path)
-
             polyline = {
                 "stroke_color": "#0AB0DE",
                 "stroke_opacity": 1.0,
@@ -1664,65 +1637,30 @@ class FlaskApp(FlaskView):
                 ),
             )
 
-            print(plinemap)
             return render_template('mapview.html', map=plinemap, start=start_datetime, end=end_datetime, delete=False, points=False, bounds_sw=bounds_sw, bounds_ne=bounds_ne)
 
 
 
-    # This is for loggin ulogger, if you choose. 
     @route('/client/index.php', methods=['GET', 'POST'])
+    # Retired, same treatment as /log above. It accepted positions from
+    # anyone with no login, and the last real ulogger point is from July
+    # 2024. Answers 410 and leaves a line in the log, so a phone that is
+    # somehow still using it shows up.
     def ulogger_log(self):
-        vals = request.values
-
-        if vals['action'] == 'auth':
-            # Fields are user and pass
-            return Response(response= jsonpickle.encode({'error': 'false'}), status=200, mimetype="application/json")
-        elif vals['action'] == 'addtrack':
-            # Fields are track
-            return Response(response= jsonpickle.encode({'trackid': '1', 'error': 'false'}), status=200, mimetype="application/json")
-        elif vals['action'] == 'addpos':
-            pos_data = {}
-            
-            cur_datetime = datetime.utcfromtimestamp(int(vals['time']))
-
-            pos_data['utc'] = vals['time']
-            pos_data['lat'] = vals['lat']
-            pos_data['lon'] = vals['lon']
-            pos_data['battery'] = vals['battery'] if 'battery' in vals.keys() else -1
-            pos_data['accuracy'] = vals['accuracy']
-            pos_data['date'] = cur_datetime
-            pos_data['dev_id'] = 'ben'
-            pos_data['source'] = 'ulogger'
-
-            if vals['provider'] == 'gps':
-                pos_data['altitude'] = float(vals['altitude'])
-                pos_data['speed'] = vals['speed'] if 'speed' in vals.keys() else 0
-            else:
-                pos_data['altitude'] = 0
-                pos_data['speed'] = 0
-
-            response = self.database.insert_location(pos_data)
-
-            return Response(response= jsonpickle.encode({'error': 'false'}), status=200, mimetype="application/json")
+        print(f"/client/index.php hit after deprecation -- remote_addr={request.remote_addr}")
+        return Response(
+            response=jsonpickle.encode({'error': 'true', 'message': '/client/index.php is deprecated -- location logging now goes through Google Drive sync instead.'}),
+            status=410,
+            mimetype="application/json",
+        )
 
     @route('/execute_delete', methods=['POST'])
     @authelia_required
     def execute_delete(self):
-        print('deleting')
-        print(request)
-        
-        vals = request.form
-
-        if 'id' not in vals:
-            resp = {'error': f"The key 'id' was not in the URL payload."}
-            return Response(response= jsonpickle.encode(resp), status=200, mimetype="application/json")
-
-        # start_utc, end_utc, lat_top, lat_bot, lon_left, 
-        # lon_right, start_datetime, end_datetime = __del_request_prep__(vals)
-        # self.database.delete_point(vals)
-        del_id = vals['id']
-        if type(del_id) == str:
-            del_id = int(del_id)
+        try:
+            del_id = int(request.form['id'])
+        except (KeyError, ValueError):
+            return Response(response=jsonpickle.encode({'error': "'id' is required and must be a whole number."}), status=400, mimetype="application/json")
 
         self.database.delete_by_id(data_id = del_id)
 
@@ -1732,89 +1670,42 @@ class FlaskApp(FlaskView):
     @route('/log_flight', methods=['POST', 'GET'])
     @authelia_required
     def log_flight(self):
-        test = False
-        data_file = '/data/tmp_flight.kml'
-
         if request.method == 'POST':
-            # FlightAware now puts a Cloudflare JS challenge in front of
-            # the google_earth/KML export URL specifically (the plain
-            # /live/flight/<id> page still loads fine without one) --
-            # confirmed directly: the server-side urlopen() fetch below
-            # gets back a "managed challenge" page (cf_chl_opt, "Enable
-            # JavaScript and cookies to continue"), not the KML, and
-            # there's no header that gets a plain script past that. A
-            # real browser clears the challenge transparently, so the
-            # upload field lets the user download the KML themselves
-            # (FlightAware's own page for that URL still offers it) and
-            # hand the file straight to the existing parser below,
-            # skipping the now-broken server-side fetch entirely.
+            # Upload only. Fetching the KML from a pasted address is gone:
+            # FlightAware puts a browser check in front of that export, so
+            # a server can't download it, and letting the server open an
+            # address someone typed in is a risk in itself.
             uploaded_file = request.files.get('flight_kml_file')
-            url = request.form.get('flight_kml', '').strip()
-
-            if uploaded_file and uploaded_file.filename:
-                uploaded_file.save(data_file)
-            elif url:
-                if not test:
-                    if 'flightaware.com' not in url:
-                        return render_template('flight_log_form.html', message=f'Non flightaware url: {url}')
-
-                    try:
-                        req = Request(
-                            url=url,
-                            headers={'User-Agent': 'Mozilla/5.0'}
-                        )
-
-                    except:
-                        return render_template('flight_log_form.html', message=f'Bad url: {url}')
-
-                    webpage = urlopen(req).read()
-                    web_decode = webpage.decode('utf-8')
-
-                    with open(data_file, "w") as file:
-                        print(web_decode, file=file)
-            else:
-                return render_template('flight_log_form.html', message='Please paste a FlightAware URL or upload a KML file.')
-
-            ##### Now we do this regardless.
-            print("Proess")
-            uuid = self.database.get_user_id('ben')
-
-
-            with open(data_file, 'r') as fh:
-                data = fh.read()
+            if not uploaded_file or not uploaded_file.filename:
+                return render_template('flight_log_form.html', message='Please choose a KML file to upload.')
 
             try:
-                data = xmltodict.parse(data)
-                when = data['kml']['Document']['Placemark'][2]['gx:Track']['when']
-                where = data['kml']['Document']['Placemark'][2]['gx:Track']['gx:coord']
+                data = xmltodict.parse(uploaded_file.read())
+                track = data['kml']['Document']['Placemark'][2]['gx:Track']
+                when = track['when']
+                where = track['gx:coord']
+                # Every point is read before any is stored, so a bad file
+                # can't leave half a flight in the database.
+                points = []
+                for zulutime, loc in zip(when, where, strict=True):
+                    lon, lat, alt = loc.split(' ')
+                    timeiso = dateutil.parser.isoparse(zulutime).astimezone(timezone.utc)
+                    points.append({
+                        'dev_id': 'ben',
+                        'utc': int(timeiso.timestamp()),
+                        'lat': float(lat),
+                        'lon': float(lon),
+                        'battery': -1,
+                        'accuracy': -1,
+                        'date': timeiso,
+                        'altitude': float(alt),
+                        'speed': 0,
+                        'source': 'hist',
+                    })
             except Exception:
                 return render_template('flight_log_form.html', message="Couldn't parse that as a FlightAware KML file -- make sure it's the Google Earth / KML export, not a different file.")
 
-            assert len(when) == len(where)
-
-            for ptidx in range(len(when)):
-                zulutime = when[ptidx]
-                loc = where[ptidx]
-                lon, lat, alt = loc.split(' ')
-                lat = float(lat)
-                lon = float(lon)
-                alt = float(alt)
-                timeiso = dateutil.parser.isoparse(zulutime).astimezone(timezone.utc)
-                utc_time  = int(timeiso.timestamp())
-
-                pos_data = {}
-                pos_data['uuid'] = uuid
-                pos_data['dev_id'] = 'ben'
-                pos_data['utc'] = utc_time
-                pos_data['lat'] = lat
-                pos_data['lon'] = lon
-                pos_data['battery'] = -1
-                pos_data['accuracy'] = -1
-                pos_data['date'] = timeiso
-                pos_data['altitude'] = alt
-                pos_data['speed'] = 0
-                pos_data['source'] = 'hist'
-
+            for pos_data in points:
                 self.database.insert_location(pos_data)
 
             return redirect(url_for('FlaskApp:main_map'))
@@ -1832,9 +1723,6 @@ class FlaskApp(FlaskView):
         # forwarded into Authelia's own rd= -- an unvalidated pass-
         # through here would be an open redirect (Authelia would happily
         # send a logged-in user's browser to rd='s value after login).
-        # request.url_root, not used here -- see _external_base_url()'s
-        # own comment for why that's broken under real ProxyFix-
-        # rewritten traffic.
         base = _external_base_url()
         requested_rd = request.args.get('rd')
         post_logout_target = f"{base}/"
@@ -1852,7 +1740,7 @@ class FlaskApp(FlaskView):
                 post_logout_target = f"{base}{parsed.path}"
                 if parsed.query:
                     post_logout_target += f"?{parsed.query}"
-        target = f"{AUTHELIA_URL}/logout?rd={post_logout_target}"
+        target = f"{AUTHELIA_URL}/logout?rd={quote(post_logout_target, safe='')}"
         response = make_response(redirect(target))
     
         # 2. Explicitly clear the cookie on the browser
@@ -1869,7 +1757,7 @@ class FlaskApp(FlaskView):
         # No link to this page anywhere in the nav -- URL-only, by design.
         progress = self.database.get_processing_progress()
         # Computed here, not as {{ request.url_root }} in the template --
-        # see _external_base_url()'s own comment for why that's broken.
+        # see _external_base_url().
         properties_url = f"{_external_base_url()}/{quote('Owntracks Profile')}"
         return render_template('engineering.html',
                 page_title='OwnTracks - Engineering',
@@ -1926,7 +1814,7 @@ class FlaskApp(FlaskView):
         # directly into that string: real Drive ids/the 'root' alias are
         # always plain alphanumeric/-/_, so anything else is rejected
         # rather than risking it breaking out of the quoted clause.
-        if not re.fullmatch(r'[A-Za-z0-9_-]+', parent):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', parent):
             return Response(response=jsonpickle.encode({'success': False, 'error': 'Invalid folder id.'}),
                     status=400, mimetype="application/json")
         try:
@@ -1967,6 +1855,11 @@ class FlaskApp(FlaskView):
         folder_path = request.values.get('folder_path', folder_name)
         if not folder_id:
             return Response(response=jsonpickle.encode({'success': False, 'error': 'No folder specified.'}),
+                    status=400, mimetype="application/json")
+        # Same check as /browse_gdrive_folders: this id is stored, then
+        # used in gdrive commands by every later sync.
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', folder_id):
+            return Response(response=jsonpickle.encode({'success': False, 'error': 'Invalid folder id.'}),
                     status=400, mimetype="application/json")
 
         self.database.set_gdrive_folder(folder_id, folder_name, folder_path)

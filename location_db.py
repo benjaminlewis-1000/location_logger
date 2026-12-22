@@ -17,6 +17,16 @@ import re
 import sqlalchemy
 import time
 
+def valid_coordinates(lat, lon):
+    # A real place on Earth: two finite numbers within range. NaN fails
+    # both range checks, since every comparison with it is False.
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return False
+    return -90 <= lat <= 90 and -180 <= lon <= 180
+
+
 class locationDB:
     """Wraps the SQLite DB (positions/users/counties/countries).
 
@@ -266,7 +276,21 @@ class locationDB:
                     result = conn2.execute(text(sql_insert))
                     conn2.commit()
 
+        # Small indexes holding only the rows still waiting to be processed.
+        # Without them, finding or counting those rows means reading all of
+        # positions, which /engineering does every few seconds. Outside the
+        # if/else above on purpose, so a brand new DB gets them too.
+        # SQLite only uses a partial index when the query's condition
+        # matches the index's own, so these say "= 0" because that's what
+        # SQLAlchemy sends for `column == False`.
         insp = sqlalchemy.inspect(self.engine)
+        position_indexes = {ix['name'] for ix in insp.get_indexes('positions')}
+        for column in ('county_processed', 'county_visit_year_logged'):
+            index_name = f'positions_pending_{column}'
+            if index_name not in position_indexes:
+                print(f"Need to add {index_name} index")
+                with self.engine.begin() as conn2:
+                    conn2.execute(text(f'create index if not exists {index_name} on positions(utc_time) where {column} = 0'))
 
         # See if the counties table is populated
         counties_pop = select(self.us_counties.c)
@@ -324,18 +348,8 @@ class locationDB:
                 self.conn.execute(fix)
             self.conn.commit()
 
-    def get_visited_countries(self):
-
-        exists = select(self.world_countries).where(self.world_countries.c.visited == True)
-        result = self.conn.execute(exists)
-        data = result.fetchall()
-
-        df = pd.DataFrame(data, columns=['name', 'iso_2', 'iso_3', 'visited'])
-
-        return df
-
     def get_all_countries_dataframe(self):
-        # Same shape as get_visited_countries(), but every row (needed
+        # Every row, not only visited ones (needed
         # to render the world choropleth, which colors visited vs.
         # unvisited rather than just plotting a list of visited names).
         all_countries = select(self.world_countries)
@@ -707,21 +721,6 @@ class locationDB:
             .distinct()
         return self.conn.execute(query).fetchall()
 
-    def set_visited_multiple_counties(self, county_fips_ids: list):
-        # Check that the fips is in the table
-        raise NotImplementedError("Need to update")
-
-        fips_statement = self.us_counties.c.fips.in_(tuple(county_fips_ids))
-        exists = select(self.us_counties.c).where(fips_statement)
-        result = self.conn.execute(exists)
-        data = result.fetchall()
-        assert len(data) == len(county_fips_ids)
-
-        # # Set the data
-        county_update = self.us_counties.update().where(fips_statement).values(visited=True)
-        self.conn.execute(county_update)
-        self.conn.commit()
-
     def unset_all_points(self):
         query = self.positions.update() \
                     .values(county_processed = False)
@@ -796,10 +795,13 @@ class locationDB:
         # is the one-off historical replay.
         pc = self.positions.c
         total = self.conn.execute(select(func.count()).select_from(self.positions)).scalar()
-        ongoing_done = self.conn.execute(
-                select(func.count()).select_from(self.positions).where(pc.county_processed == True)).scalar()
-        backfill_done = self.conn.execute(
-                select(func.count()).select_from(self.positions).where(pc.county_visit_year_logged == True)).scalar()
+        # Counted as "all minus still waiting": the waiting rows have their
+        # own small index (see __init__), the finished ones are nearly the
+        # whole table.
+        ongoing_done = total - self.conn.execute(
+                select(func.count()).select_from(self.positions).where(pc.county_processed == False)).scalar()
+        backfill_done = total - self.conn.execute(
+                select(func.count()).select_from(self.positions).where(pc.county_visit_year_logged == False)).scalar()
 
         ongoing_pct = round(100 * ongoing_done / total, 1) if total else 0.0
         backfill_pct = round(100 * backfill_done / total, 1) if total else 0.0
@@ -1060,47 +1062,6 @@ class locationDB:
 
         return user_id
 
-    def delete_point(self, location_vals: dict):
-
-        assert 'start_date' in location_vals
-        assert 'end_date' in location_vals
-        assert 'lat_top' in location_vals
-        assert 'lat_bot' in location_vals
-        assert 'lon_left' in location_vals
-        assert 'lon_right' in location_vals
-            
-        sval = location_vals['start_date']
-        start, specific_start = calc_start( location_vals['start_date'], default_start='now')
-        end, specific_end = calc_end(location_vals['end_date'])
-
-        start_utc = int(start.strftime('%s'))
-        end_utc = int(end.strftime('%s'))
-        lat_top = float(location_vals['lat_top'])
-        lat_bot = float(location_vals['lat_bot'])
-        lon_left = float(location_vals['lon_left'])
-        lon_right = float(location_vals['lon_right'])
-
-        if specific_start:
-            start_datetime = start.strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            start_datetime = start.strftime('%Y-%m-%d')
-        if specific_end:
-            end_datetime = start.strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            end_datetime = end.strftime('%Y-%m-%d')
-
-        
-        pc = self.positions.c
-        d_query = self.positions.delete().where(pc.utc_time >= start_utc)\
-            .where(pc.utc_time <= end_utc)\
-            .where(pc.latitude >= lat_bot)\
-            .where(pc.latitude <= lat_top)\
-            .where(pc.longitude >= lon_left)\
-            .where(pc.longitude <= lon_right)
-
-        self.conn.execute(d_query)
-        self.conn.commit()
-
     def delete_by_id(self, data_id: int):
 
         
@@ -1113,12 +1074,23 @@ class locationDB:
         self.conn.execute(d_query)
         self.conn.commit()
 
-    def retrieve_points(self, start_utc: int, end_utc: int):
-        
+    def retrieve_points(self, start_utc: int, end_utc: int, max_points: int = None):
+        # With max_points, a range holding more rows than that comes back
+        # as an even sample of about max_points rows. The sampling happens
+        # inside the query, so the rest never have to be loaded.
         pc = self.positions.c
+        in_range = [pc.utc_time >= start_utc, pc.utc_time <= end_utc]
+
+        if max_points is not None:
+            num_rows = self.conn.execute(
+                    select(func.count()).select_from(self.positions).where(*in_range)).scalar()
+            if num_rows > max_points:
+                # True for max_points out of every num_rows consecutive ids,
+                # evenly spread.
+                in_range.append((pc.id * max_points) % num_rows < max_points)
+
         pos_qry = select(pc.id, pc.date, pc.utc_time, pc.latitude, pc.longitude)\
-            .where(pc.utc_time >= start_utc)\
-            .where(pc.utc_time <= end_utc)\
+            .where(*in_range)\
             .order_by(pc.utc_time.asc())
         data = self.conn.execute(pos_qry)
 
@@ -1135,14 +1107,18 @@ class locationDB:
         # (before everything ever logged, or after the most recent
         # point) -- the caller (serve_flask_interface's
         # /api/nearest_location) decides what to do in that case.
+        # Rows without coordinates are skipped: they can't answer "where".
         pc = self.positions.c
+        has_coords = (pc.latitude != None) & (pc.longitude != None)
 
         before_qry = select(pc.id, pc.date, pc.utc_time, pc.latitude, pc.longitude, pc.accuracy) \
             .where(pc.utc_time <= target_utc) \
+            .where(has_coords) \
             .order_by(pc.utc_time.desc()) \
             .limit(1)
         after_qry = select(pc.id, pc.date, pc.utc_time, pc.latitude, pc.longitude, pc.accuracy) \
             .where(pc.utc_time > target_utc) \
+            .where(has_coords) \
             .order_by(pc.utc_time.asc()) \
             .limit(1)
 
@@ -1176,6 +1152,12 @@ class locationDB:
 
     def insert_location(self, location_dict: dict):
 
+        # Checked here, not in each importer, so no source can store a row
+        # that later crashes the county job or the map.
+        if not valid_coordinates(location_dict['lat'], location_dict['lon']):
+            print(f"Rejected position with invalid coordinates: {location_dict['lat']!r}, {location_dict['lon']!r} at {location_dict['utc']}")
+            return {'message': 'rejected'}
+
         user_id = self.get_user_id(location_dict['dev_id'])
 
         # build a response dict to send back to client
@@ -1193,7 +1175,8 @@ class locationDB:
 
             ins = self.positions.insert().values(date=location_dict['date'], utc_time=location_dict['utc'], latitude=location_dict['lat'], \
                 longitude=location_dict['lon'], altitude=alt, battery=int(float(location_dict['battery'])), \
-                accuracy=location_dict['accuracy'], speed=location_dict['speed'], user_id=user_id, source=location_dict['source'])
+                accuracy=location_dict['accuracy'], speed=location_dict['speed'], user_id=user_id, source=location_dict['source'], \
+                county_processed=False, county_visit_year_logged=False)
             # print(ins)
             result = self.conn.execute(ins)
             self.conn.commit()
@@ -1273,7 +1256,6 @@ if __name__ == "__main__":
     print(item.get_num_counties_visited())
     print(item.get_last_visit_year())
     # item.set_visited_county('37113')
-    # item.set_visited_multiple_counties(['37113', '37111', '37101'])
     # print(item.get_num_visited())
 
 
@@ -1332,7 +1314,6 @@ if __name__ == "__main__":
     print("2", item.set_visited_country('United States a'))
     # item.set_visited_country('RS')
     # item.set_visited_country('PER')
-    print(item.get_visited_countries())
 
     # response = requests.post("https://owntracks.exploretheworld.tech/log", 
     #     data="lat=0&lon=0&timestamp=0&acc=9999&spd=5")

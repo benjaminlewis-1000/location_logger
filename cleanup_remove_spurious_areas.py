@@ -10,7 +10,6 @@ from sqlalchemy import Table, Column, Integer, String, MetaData, ForeignKey, Dat
 from sqlalchemy import create_engine, and_
 import sqlalchemy
 from sqlalchemy.sql import select
-import geocoder
 from datetime import datetime, timedelta, date
 import re
 import requests

@@ -10,7 +10,6 @@ import dateutil.parser
 from json import JSONDecoder
 from functools import partial
 import flask
-import geocoder
 import json
 import jsonpickle
 import math
@@ -23,7 +22,7 @@ import urllib
 import location_db
 import config
 
-database = location_db.locationDB(db_name=config.database_location, fips_file = config.county_fips_file)
+database = location_db.locationDB(db_name=config.database_location, fips_file = config.county_fips_file, country_file = config.country_file)
 
 # USGS Elevation Point Query Service
 url = r'https://nationalmap.gov/epqs/pqs.php?'
