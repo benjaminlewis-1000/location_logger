@@ -1020,11 +1020,21 @@
         fitMaps(layout);
         var drawn = Plotly.newPlot(chartDiv, graphs.data, layout, config);
         var map = chartDiv._fullLayout.mapbox._subplot.map;
+        // Borders get thinner as the view widens: `far` pixels while much
+        // of the country is in view, `near` from about the size of one
+        // state. The state borders thin out less than the county ones, so
+        // they still stand out.
+        function borderWidth(far, near) {
+          return ['interpolate', ['linear'], ['zoom'], 4, far, 6.5, near];
+        }
         {% if state_lines_url %}
-        // County borders: a hairline while much of the country is in
-        // view, where over 3,000 of them would otherwise crowd out the
-        // colors, up to a full pixel at about the size of one state.
-        sizeByZoom(map, '-line', 'line-width', ['interpolate', ['linear'], ['zoom'], 4, 0.25, 6.5, 1]);
+        // Over 3,000 county borders would crowd out the colors otherwise.
+        sizeByZoom(map, '-line', 'line-width', borderWidth(0.25, 1));
+        // The state lines are the last of layout.mapbox.layers, which
+        // Plotly names by position.
+        sizeByZoom(map, '-mapbox-' + (layout.mapbox.layers.length - 1), 'line-width', borderWidth(1.4, 2));
+        {% elif show_year_slider %}
+        sizeByZoom(map, '-line', 'line-width', borderWidth(1, 1.5));
         {% endif %}
         // Tiny-country dots on /countries: a size that looks right
         // zoomed in would cover all of Italy on the world map.
