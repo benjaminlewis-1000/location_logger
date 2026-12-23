@@ -1020,21 +1020,21 @@
         fitMaps(layout);
         var drawn = Plotly.newPlot(chartDiv, graphs.data, layout, config);
         var map = chartDiv._fullLayout.mapbox._subplot.map;
-        // Borders get thinner as the view widens: `far` pixels while much
-        // of the country is in view, `near` from about the size of one
-        // state. The state borders thin out less than the county ones, so
-        // they still stand out.
-        function borderWidth(far, near) {
-          return ['interpolate', ['linear'], ['zoom'], 4, far, 6.5, near];
+        // Borders get thinner as the view widens. The three widths are for
+        // much of the country in view, about one state, and a few counties.
+        function borderWidth(country, state, counties) {
+          return ['interpolate', ['linear'], ['zoom'], 4, country, 6.5, state, 9, counties];
         }
         {% if state_lines_url %}
         // Over 3,000 county borders would crowd out the colors otherwise.
-        sizeByZoom(map, '-line', 'line-width', borderWidth(0.25, 1));
-        // The state lines are the last of layout.mapbox.layers, which
-        // Plotly names by position.
-        sizeByZoom(map, '-mapbox-' + (layout.mapbox.layers.length - 1), 'line-width', borderWidth(1.4, 2));
+        sizeByZoom(map, '-line', 'line-width', borderWidth(0.25, 1, 1));
+        // State borders stay at least three times as wide as county ones,
+        // so the two are easy to tell apart at every zoom. The state lines
+        // are the last of layout.mapbox.layers, which Plotly names by
+        // position.
+        sizeByZoom(map, '-mapbox-' + (layout.mapbox.layers.length - 1), 'line-width', borderWidth(1.5, 3, 4));
         {% elif show_year_slider %}
-        sizeByZoom(map, '-line', 'line-width', borderWidth(1, 1.5));
+        sizeByZoom(map, '-line', 'line-width', borderWidth(1, 1.5, 1.5));
         {% endif %}
         // Tiny-country dots on /countries: a size that looks right
         // zoomed in would cover all of Italy on the world map.
