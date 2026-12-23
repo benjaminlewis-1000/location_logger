@@ -6,7 +6,10 @@ import shutil
 from datetime import datetime, timedelta
 
 import location_db
+import log_setup
 import config
+
+log = log_setup.get_logger('import')
 
 database = location_db.locationDB(db_name=config.database_location, \
         fips_file = config.county_fips_file, \
@@ -22,6 +25,7 @@ def read_process_gps(file):
     gpx_file = open(file, 'r')
 
     gpx = gpxpy.parse(gpx_file)
+    num_points = num_new = 0
 
     for track in gpx.tracks:
         for segment in track.segments:
@@ -67,24 +71,34 @@ def read_process_gps(file):
                 pos_data['speed'] = 0
                 pos_data['source'] = 'hist'
 
-                database.insert_location(pos_data)
+                result = database.insert_location(pos_data)
+                num_points += 1
+                if result['message'] == 'logged':
+                    num_new += 1
                 
                 # print("Here")
                 # exit()
 
+    return num_points, num_new
+
 no_fails = True
+num_files = 0
 for root, dirs, files in os.walk(source_folder):
-    print(files)
     for f in files:
         source_path = os.path.join(root, f)
         if not source_path.endswith('.gpx'):
             continue
 
         dest_path = os.path.join(dest_folder, f)
+        num_files += 1
 
         try:
-            read_process_gps(source_path)
+            num_points, num_new = read_process_gps(source_path)
             shutil.move(source_path, dest_path)
-        except Exception as e:
-            print(f"Failure! {source_path}, {e}")
+            log.info(f"{f}: {num_new} new points ({num_points} in the file)")
+        except Exception:
+            log.exception(f"Could not import {source_path}")
             no_fails = False
+
+if num_files == 0:
+    log.info("No new GPX files to import")

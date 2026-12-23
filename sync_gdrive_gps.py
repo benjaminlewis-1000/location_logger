@@ -26,6 +26,9 @@ import subprocess
 
 import config
 import location_db
+import log_setup
+
+log = log_setup.get_logger('sync')
 
 database = location_db.locationDB(db_name=config.database_location,
         fips_file=config.county_fips_file,
@@ -68,7 +71,7 @@ def list_files(folder_id):
     result = _run(['files', 'list', '--parent', folder_id, '--skip-header',
             '--max', '100', '--field-separator', FIELD_SEP])
     if result.returncode != 0:
-        print(f"gdrive files list failed: {result.stderr.strip()}")
+        log.error(f"gdrive files list failed: {result.stderr.strip()}")
         return None
 
     files = []
@@ -88,7 +91,7 @@ def list_files(folder_id):
 def get_md5(file_id):
     result = _run(['files', 'info', file_id])
     if result.returncode != 0:
-        print(f"gdrive files info failed for {file_id}: {result.stderr.strip()}")
+        log.error(f"gdrive files info failed for {file_id}: {result.stderr.strip()}")
         return None
     for line in result.stdout.splitlines():
         if line.startswith('MD5:'):
@@ -100,7 +103,7 @@ def download_file(file_id):
     os.makedirs(DEST_DIR, exist_ok=True)
     result = _run(['files', 'download', file_id, '--destination', DEST_DIR, '--overwrite'])
     if result.returncode != 0:
-        print(f"gdrive files download failed for {file_id}: {result.stderr.strip()}")
+        log.error(f"gdrive files download failed for {file_id}: {result.stderr.strip()}")
         return False
     return True
 
@@ -108,40 +111,48 @@ def download_file(file_id):
 def main():
     folder = database.get_gdrive_folder()
     if not folder or not folder.get('folder_id'):
-        print("No Google Drive folder configured yet -- set one on /engineering.")
+        log.warning("No Google Drive folder configured yet -- set one on /engineering.")
         return
 
     files = list_files(folder['folder_id'])
     if files is None:
-        print("Could not check the watched Drive folder -- see error above.")
+        log.error("Could not check the watched Drive folder -- see error above.")
         return
 
     database.record_gdrive_run()
 
     if not files:
-        print(f"No files found in the watched Drive folder ({folder.get('folder_name')}).")
+        log.info(f"No files found in the watched Drive folder ({folder.get('folder_name')}).")
         return
 
+    # Unchanged files are only counted. A line for each, every 20 minutes,
+    # used to be nearly the whole container log.
+    unchanged = downloaded = failed = 0
     for file_id, name in files:
         if not name.lower().endswith('.gpx'):
             continue
 
         md5 = get_md5(file_id)
         if md5 is None:
-            print(f"{name}: could not fetch MD5, skipping")
+            log.warning(f"{name}: could not fetch MD5, skipping")
+            failed += 1
             continue
 
         prev = database.get_gdrive_sync_state(file_id)
         if prev and prev['last_md5'] == md5:
             database.record_gdrive_check(file_id, name, md5, changed=False)
-            print(f"{name}: unchanged (MD5 {md5})")
+            unchanged += 1
             continue
 
         if download_file(file_id):
             database.record_gdrive_check(file_id, name, md5, changed=True)
-            print(f"{name}: new content downloaded (MD5 {md5})")
+            log.info(f"{name}: new content downloaded (MD5 {md5})")
+            downloaded += 1
         else:
-            print(f"{name}: download failed, not recording as checked")
+            log.warning(f"{name}: download failed, not recording as checked")
+            failed += 1
+
+    log.info(f"Drive check done: {downloaded} downloaded, {unchanged} unchanged, {failed} failed")
 
 
 if __name__ == '__main__':

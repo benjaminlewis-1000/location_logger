@@ -32,6 +32,9 @@ from ortools.constraint_solver import routing_enums_pb2, pywrapcp
 
 import config
 import location_db
+import log_setup
+
+log = log_setup.get_logger('routes')
 
 _METERS_PER_MILE = 1609.344
 _EARTH_RADIUS_MILES = 3958.7613
@@ -258,13 +261,13 @@ def process_daily_unvisited(database, scope, all_fips, unvisited_by_fips,
     unvisited_fips = [f for f in all_fips if unvisited_by_fips.get(f, False)]
     cached = database.get_unvisited_route(scope)
     if cached is not None and sorted(cached['unvisited_fips']) == sorted(unvisited_fips):
-        print(f'[{scope}] unvisited set unchanged ({len(unvisited_fips)} counties) -- skip')
+        log.info(f'[{scope}] unvisited set unchanged ({len(unvisited_fips)} counties) -- skip')
         return
 
-    print(f'[{scope}] unvisited set changed: {len(unvisited_fips)} counties -- recomputing')
+    log.info(f'[{scope}] unvisited set changed: {len(unvisited_fips)} counties -- recomputing')
     if len(unvisited_fips) <= 1:
         database.save_unvisited_route(scope, unvisited_fips, 0.0, unvisited_fips)
-        print(f'[{scope}] saved trivial case: {len(unvisited_fips)} counties, 0.0 mi')
+        log.info(f'[{scope}] saved trivial case: {len(unvisited_fips)} counties, 0.0 mi')
         return
 
     dist_matrix = build_distance_matrix(unvisited_fips, fips_to_index, tsp_matrix, centroids_by_fips)
@@ -272,29 +275,29 @@ def process_daily_unvisited(database, scope, all_fips, unvisited_by_fips,
     order, total_meters = solve_tour(dist_matrix, time_limit_s)
     elapsed = time.time() - start
     if order is None:
-        print(f'[{scope}] WARNING: solver found no solution within {time_limit_s}s -- leaving cache as-is')
+        log.warning(f'[{scope}] solver found no solution within {time_limit_s}s -- leaving cache as-is')
         return
 
     tour_fips = [unvisited_fips[i] for i in order]
     distance_miles = total_meters / _METERS_PER_MILE
     database.save_unvisited_route(scope, tour_fips, distance_miles, unvisited_fips)
-    print(f'[{scope}] saved: {len(unvisited_fips)} counties, {distance_miles:,.1f} mi (solved in {elapsed:.1f}s)')
+    log.info(f'[{scope}] saved: {len(unvisited_fips)} counties, {distance_miles:,.1f} mi (solved in {elapsed:.1f}s)')
 
 
 def process_full_tour(database, scope, all_fips, fips_to_index, tsp_matrix, centroids_by_fips, time_limit_s):
     cached = database.get_unvisited_route(scope)
     if cached is None:
-        print(f'[{scope}] no cache row yet -- full-tour computation deferred to a later run')
+        log.info(f'[{scope}] no cache row yet -- full-tour computation deferred to a later run')
         return
     if cached['full_tour_distance_miles'] is not None:
         return
     if len(all_fips) == 0:
         return
 
-    print(f'[{scope}] computing one-time full-scope tour ({len(all_fips)} counties)...')
+    log.info(f'[{scope}] computing one-time full-scope tour ({len(all_fips)} counties)...')
     if len(all_fips) == 1:
         database.save_full_tour(scope, all_fips, 0.0)
-        print(f'[{scope}] full-tour saved trivial case: 0.0 mi')
+        log.info(f'[{scope}] full-tour saved trivial case: 0.0 mi')
         return
 
     dist_matrix = build_distance_matrix(all_fips, fips_to_index, tsp_matrix, centroids_by_fips)
@@ -302,13 +305,13 @@ def process_full_tour(database, scope, all_fips, fips_to_index, tsp_matrix, cent
     order, total_meters = solve_tour(dist_matrix, time_limit_s)
     elapsed = time.time() - start
     if order is None:
-        print(f'[{scope}] WARNING: full-tour solver found no solution within {time_limit_s}s')
+        log.warning(f'[{scope}] full-tour solver found no solution within {time_limit_s}s')
         return
 
     tour_fips = [all_fips[i] for i in order]
     distance_miles = total_meters / _METERS_PER_MILE
     database.save_full_tour(scope, tour_fips, distance_miles)
-    print(f'[{scope}] full-tour saved: {distance_miles:,.1f} mi (solved in {elapsed:.1f}s)')
+    log.info(f'[{scope}] full-tour saved: {distance_miles:,.1f} mi (solved in {elapsed:.1f}s)')
 
 
 def main(scopes_filter=None):
@@ -325,10 +328,10 @@ def main(scopes_filter=None):
                                        fips_file=config.county_fips_file,
                                        country_file=config.country_file)
 
-    print('Loading county centroids...')
+    log.info('Loading county centroids...')
     centroids_by_fips = load_county_centroids()
 
-    print('Loading usa3100 distance matrix + locations...')
+    log.info('Loading usa3100 distance matrix + locations...')
     tsp_matrix = load_tsp_matrix(config.usa3100_tsp_file)
     with open(config.usa3100_locations_file) as f:
         waterloo_locations = json.load(f)
@@ -336,10 +339,10 @@ def main(scopes_filter=None):
     county_df = database.get_county_visits_dataframe()
     fips_to_index, unmatched = build_fips_to_matrix_index(county_df, waterloo_locations)
     non_ak_hi_unmatched = [u for u in unmatched if u[2] not in ('AK', 'HI')]
-    print(f'FIPS->matrix-index map: {len(fips_to_index)} matched, {len(unmatched)} unmatched '
-          f'({len(unmatched) - len(non_ak_hi_unmatched)} expected AK/HI, {len(non_ak_hi_unmatched)} unexpected)')
+    log.info(f'FIPS->matrix-index map: {len(fips_to_index)} matched, {len(unmatched)} unmatched '
+             f'({len(unmatched) - len(non_ak_hi_unmatched)} expected AK/HI, {len(non_ak_hi_unmatched)} unexpected)')
     for fips, name, state in non_ak_hi_unmatched:
-        print(f'  WARNING: unmatched (falls back to haversine): {fips}  {name}, {state}')
+        log.warning(f'unmatched (falls back to haversine): {fips}  {name}, {state}')
 
     unvisited_by_fips = dict(zip(county_df['FIPS'], county_df['visited'] == False))
 
@@ -352,9 +355,9 @@ def main(scopes_filter=None):
     if scopes_filter is not None:
         unknown = scopes_filter - scopes.keys()
         if unknown:
-            print(f'WARNING: scopes_filter names unknown scopes, ignoring: {sorted(unknown)}')
+            log.warning(f'scopes_filter names unknown scopes, ignoring: {sorted(unknown)}')
         scopes = {k: v for k, v in scopes.items() if k in scopes_filter}
-        print(f'Restricting this run to {len(scopes)} scope(s): {sorted(scopes.keys())}')
+        log.info(f'Restricting this run to {len(scopes)} scope(s): {sorted(scopes.keys())}')
 
     for scope, all_fips in scopes.items():
         is_mainland = scope == MAINLAND_SCOPE
@@ -365,7 +368,7 @@ def main(scopes_filter=None):
         process_full_tour(database, scope, all_fips,
                            fips_to_index, tsp_matrix, centroids_by_fips, full_tour_time_limit)
 
-    print('Done.')
+    log.info('Done.')
 
 
 if __name__ == '__main__':

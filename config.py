@@ -3,6 +3,8 @@ import json
 import os
 import numpy as np
 
+import log_setup
+
 this_dir = os.path.dirname(os.path.realpath(__file__))
 config_dir = os.path.join(this_dir, 'config_files')
 
@@ -70,7 +72,7 @@ if os.path.exists(private_places_file):
     with open(private_places_file) as f:
         _private_places = json.load(f)
 else:
-    print(f"{private_places_file} not found -- continuing without frequent-place shortcuts")
+    log_setup.get_logger('config').warning(f"{private_places_file} not found -- continuing without frequent-place shortcuts")
     _private_places = {}
 
 # {"LeftLon", "RightLon", "TopLat", "BotLat"} or None. Used by

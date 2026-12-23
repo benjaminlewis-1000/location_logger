@@ -30,7 +30,7 @@ There is no local dev workflow beyond running the Flask app directly — this pr
 ### Web layer — `serve_flask_interface.py`
 The live entrypoint (`serve_flask_interface:app`, per `startup.sh`). Uses `flask_classful`'s `FlaskView` (class `FlaskApp`) to define routes as methods; `FlaskApp._initilization()` is called once at import time (a documented hack, see comment at bottom of file, to work around `flask_classful` re-running `__init__` per request). Key routes:
 - `/` — main Google Map view of tracked points/polylines over a date range (`start`/`end` query params); `?points=1` switches from a polyline to individual deletable markers. The polyline is sent as one short encoded string (`_encode_path`, about 3 characters per point, rounded to about 1 m) and turned back into points by `decodePath` in `templates/googlemaps/gmapjs.html`.
-- `/log`, `/client/index.php` — retired OwnTracks/ulogger ingestion endpoints. Both answer 410 and print a line to the container log, so a phone still using one shows up there.
+- `/log`, `/client/index.php` — retired OwnTracks/ulogger ingestion endpoints. Both answer 410 and log a warning, so a phone still using one shows up there.
 - `/counties`, `/states`, `/countries`, `/state_view` — Plotly choropleth dashboards of visited areas, rendered into `templates/notdash.html`.
 - `/log_flight` — inserts a flight track from an uploaded FlightAware KML file. Upload only: FlightAware puts a browser check in front of that export, so the server can't fetch it from a URL.
 - `/execute_delete` — deletes a point by id (used by the marker delete-button popups on `/?points=1`).
@@ -122,7 +122,12 @@ A nightly cron job snapshots the live SQLite DB into `config.backup_dir` (`/back
 
 **Retention**: `daily/` keeps the 7 most recent nightly snapshots; on Sundays, that same compressed file is also copied into `weekly/`, which separately keeps the 4 most recent. Pruning is a plain filename sort (`location_YYYY-MM-DD.sqlite.zst`, lexicographic order matching chronological order) rather than reading file mtimes. The two folders are pruned independently, so a daily-only run most days never touches `weekly/` at all.
 
-**Cron**: `config_files/cronjob_backup.sh`, its own dedicated `flock -n /tmp/backup_processing.lock` (no real contention with any other job — this only reads the DB via the backup API and writes to the unrelated `/backups` mount), `5 2 * * *` in `cron-config` (ahead of the 3:17 TSP-routes job). A failure prints a line starting `BACKUP FAILED` to `docker logs`; nothing sends an alert. Already inert in dev via the existing blanket `APP_ENV=dev` cron-disable gate — no dev-specific handling needed, and dev's `docker-compose.yml` deliberately doesn't get the `/backups` mount at all (prod-only by design, not an oversight).
+**Cron**: `config_files/cronjob_backup.sh`, its own dedicated `flock -n /tmp/backup_processing.lock` (no real contention with any other job — this only reads the DB via the backup API and writes to the unrelated `/backups` mount), `5 2 * * *` in `cron-config` (ahead of the 3:17 TSP-routes job). A failure logs an error line containing `BACKUP FAILED` to `docker logs`; nothing sends an alert. Already inert in dev via the existing blanket `APP_ENV=dev` cron-disable gate — no dev-specific handling needed, and dev's `docker-compose.yml` deliberately doesn't get the `/backups` mount at all (prod-only by design, not an oversight).
+
+### Logging — `log_setup.py`
+The web app and every scheduled job log through `log_setup.get_logger('<part>')`, never `print()`; scripts run by hand keep `print()`. Python holds `print()` output back when it isn't going to a terminal, so the web server's messages used to appear only once it stopped. Lines read `2026-12-22 22:05:37 EST INFO location_track.sync: ...`. The time zone is set in `log_setup.py` rather than taken from `$TZ`, which cron doesn't pass to its jobs. `startup.sh` also sets `PYTHONUNBUFFERED=1`, for any `print()` that slips in.
+
+Everything goes to `docker logs`. Docker rotates it (`logging:` in `docker-compose.yml`, 3 files of 10 MB at most), so there are no log files to clean up. Recreating the container clears it; restarting doesn't.
 
 ### Config — `config.py`
 Central place for file paths (all under `config_files/`), the `frequent_counties` bounding boxes used by `add_county_visits.py` (values live in the git-ignored `config_files/private_places.json`), and the US state name ↔ abbreviation maps used throughout the templates and Flask routes. Import `config` rather than hardcoding these paths/maps elsewhere.

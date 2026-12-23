@@ -29,6 +29,11 @@ if [ "$APP_ENV" = "dev" ]; then
     RELOAD="--reload"
 fi
 
+# Send any leftover print() straight to `docker logs`. Without this Python
+# holds it back until the web server stops. (The app itself logs through
+# log_setup.py, which doesn't have that problem.)
+export PYTHONUNBUFFERED=1
+
 # exec: gunicorn takes this script's place instead of running behind it,
 # so if the web server dies the container stops too, and Docker's
 # "restart: always" brings it back. It used to run in the background

@@ -18,6 +18,9 @@ import sqlite3
 import subprocess
 
 import config
+import log_setup
+
+log = log_setup.get_logger('backup')
 
 DAILY_RETENTION = 7
 WEEKLY_RETENTION = 4
@@ -93,7 +96,7 @@ def main():
     _prune(daily_dir, DAILY_RETENTION)
     _prune(weekly_dir, WEEKLY_RETENTION)
 
-    print(f'Backup complete: {daily_path}')
+    log.info(f'Backup complete: {daily_path}')
 
 
 if __name__ == '__main__':
@@ -101,5 +104,5 @@ if __name__ == '__main__':
         main()
     except Exception as e:
         # Cron sends this to the container log -- see cron-config.
-        print(f'BACKUP FAILED: {e!r}')
+        log.error(f'BACKUP FAILED: {e!r}')
         raise
