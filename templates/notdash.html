@@ -4,6 +4,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/example.css') }}">
   <title>{{page_title}}</title>
+  {% if shapes_url %}
+  <!-- Starts the outline download right away, alongside the map library. -->
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="{{ shapes_url }}">
+  {% endif %}
   <style>
     html, body {
       font-family: Arial, sans-serif;
@@ -422,6 +426,32 @@
       background: rgba(255, 255, 255, 0.9);
     }
 
+    /* "Loading map..." or an error, in the middle of the empty map area. */
+    .map-status {
+      position: fixed;
+      top: 50vh;
+      top: 50svh;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 0;
+      padding: 0.6rem 1rem;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.9);
+      color: #555;
+      text-align: center;
+    }
+
+    .map-status[hidden] {
+      display: none;
+    }
+
+    .map-status button {
+      display: block;
+      margin: 0.6rem auto 0;
+      padding: 0.4rem 0.9rem;
+      font: inherit;
+    }
+
     /* #chart is fixed and takes no space in the document flow, so
        without this the table would start right under the header bars
        and hide the map immediately instead of leaving it visible until
@@ -565,12 +595,8 @@
   </div>
 
   <!-- Year slider: "Up to" (cumulative, visited by year X) or "Only"
-       (visited in exactly year X) -- see applyYearFilter below. Gated
-       separately from mapbox_bounds_json itself: /countries also sets
-       mapbox_bounds_json now (see its own comment, server-side) purely
-       to enable the resize-recovery refit below, but has no year data
-       (binary visited/unvisited, not a year gradient) -- it would
-       otherwise get an empty, broken slider for free. -->
+       (visited in exactly year X) -- see yearsShown below. /countries
+       has no year data, so it doesn't get one. -->
   {% if show_year_slider %}
   <div class="year-slider-bar">
     <div class="year-mode-toggle" id="yearModeToggle">
@@ -584,6 +610,9 @@
 
   <!-- Plotly chart -->
   <div id="chart"></div>
+  {% if shapes_url %}
+  <div id="mapStatus" class="map-status" role="status">Loading map&hellip;</div>
+  {% endif %}
 
   <!-- Table -->
   {% if more_html %}
@@ -702,19 +731,85 @@
     })();
   </script>
 
-  <script src='https://cdn.plot.ly/plotly-latest.min.js'></script>
+  <!-- Two smaller builds of the same Plotly version, each with only the
+       kind of map its page draws. -->
+  {% if shapes_url %}
+  <script src="https://cdn.jsdelivr.net/npm/plotly.js-mapbox-dist-min@1.58.5/plotly-mapbox.min.js"
+          integrity="sha384-tlefpcLFLr/50KiIlWkLwLSSNF3mI7G3dgYbGttgQS0+79AkmSRFXPpIf8iqFxtX" crossorigin="anonymous"></script>
+  {% else %}
+  <script src="https://cdn.jsdelivr.net/npm/plotly.js-geo-dist-min@1.58.5/plotly-geo.min.js"
+          integrity="sha384-kYsYzZWzjigaQBipnwb+mpiFZ64ewIXGMOe/Epfxgve/LGx9YAl1lM2WP2/Z/eHw" crossorigin="anonymous"></script>
+  {% endif %}
   <script type='text/javascript'>
     var graphs = {{graphJSON | safe}};
     var config = {responsive: true, displaylogo: false, scrollZoom: true, displayModeBar: false};
-    var plotReady = Plotly.newPlot('chart', graphs.data, graphs.layout, config);
+    var chartDiv = document.getElementById('chart');
 
-    {% if mapbox_bounds_json %}
-    // The zoom baked into the figure server-side is only a guess
-    // (the server doesn't know the visitor's actual screen size) --
-    // refit each mapbox subplot's zoom against its real rendered
-    // pixel size once the page knows it.
+    {% if not shapes_url %}
+    Plotly.newPlot(chartDiv, graphs.data, graphs.layout, config);
+    {% else %}
+
+    // The figure only names each county, state or country. The outlines
+    // come in a file of their own that the browser keeps between visits
+    // (see map_shapes.py), and are matched up here by id.
+    var outlinesById = fetch({{ shapes_url | tojson }})
+      .then(function(resp) {
+        if (!resp.ok) throw new Error('outlines: HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function(collection) {
+        var byId = {};
+        collection.features.forEach(function(feature) { byId[feature.id] = feature; });
+        return byId;
+      });
+
+    // Each map gets only the outlines it draws, so the small Alaska map
+    // doesn't also have to process every other state.
+    function attachOutlines(data) {
+      return outlinesById.then(function(byId) {
+        data.forEach(function(trace) {
+          if (trace.type !== 'choroplethmapbox') return;
+          trace.geojson = {
+            type: 'FeatureCollection',
+            features: trace.locations.map(function(id) { return byId[id]; }).filter(Boolean),
+          };
+        });
+      });
+    }
+
+    // Plotly takes one fixed line width or marker size and sets it again
+    // on every redraw. The map underneath can vary them with the zoom by
+    // itself, so swap that in on the way through. `ending` picks the map
+    // layers: Plotly names them after the trace, plus what they draw.
+    function sizeByZoom(map, ending, property, value) {
+      var addLayer = map.addLayer;
+      var setPaintProperty = map.setPaintProperty;
+      map.addLayer = function(layer, before) {
+        if (layer.id.endsWith(ending)) layer.paint[property] = value;
+        return addLayer.call(map, layer, before);
+      };
+      map.setPaintProperty = function(id, name, newValue) {
+        if (id.endsWith(ending) && name === property) newValue = value;
+        return setPaintProperty.call(map, id, name, newValue);
+      };
+    }
+
+    // Every redraw after the first goes through here, one at a time.
+    // Starting one on a map that is still busy with another can corrupt
+    // it (the Alaska and Hawaii maps used to vanish on phones that way).
+    var redraws = null;   // set once the first draw has been started
+    function queueRedraw(redraw) {
+      redraws = redraws.then(redraw).catch(function(err) {
+        console.error('map redraw failed:', err);
+      });
+      return redraws;
+    }
+
+    // Colors, hover text and zoom are all worked out first, so the map
+    // is drawn once instead of being drawn and then corrected.
     (function() {
-      var mapBounds = {{ mapbox_bounds_json | safe }};
+      var mapBounds = {{ (mapbox_bounds_json or '{}') | safe }};
+      var layout = graphs.layout;
 
       function mercatorY(latDeg) {
         var latRad = Math.max(Math.min(latDeg, 85.05), -85.05) * Math.PI / 180;
@@ -722,7 +817,6 @@
       }
 
       function fitZoom(bounds, boxWidthPx, boxHeightPx, padding) {
-        padding = padding || 0.85;
         var lonSpan = bounds[2] - bounds[0];
         var ySpan = mercatorY(bounds[3]) - mercatorY(bounds[1]);
         var zoomX = Math.log2((boxWidthPx * padding * 360) / (lonSpan * 256));
@@ -739,64 +833,30 @@
         return Math.min(zoomX, zoomY) - 1;
       }
 
-      function refitMaps() {
-        var chartDiv = document.getElementById('chart');
+      // Sets each map's zoom to suit the real size of the chart, which
+      // only the page knows: the server's zoom is a guess for a typical
+      // desktop window.
+      var fittedSize = null;
+      function chartSize() { return chartDiv.clientWidth + 'x' + chartDiv.clientHeight; }
+      function fitMaps(layout) {
         var chartW = chartDiv.clientWidth;
         var chartH = chartDiv.clientHeight;
+        fittedSize = chartSize();
 
-        // Plotly.relayout doesn't reliably resize a mapbox subplot's
-        // underlying map canvas when its domain changes after the
-        // initial draw (zoom-only changes are fine with relayout;
-        // domain changes are not) -- Plotly.react with a full new
-        // layout is the documented way to handle that kind of
-        // structural change.
-        //
-        // Sourced from chartDiv.data/.layout (Plotly's own live state
-        // for this div, kept in sync after every restyle/relayout/
-        // update call), not the frozen `graphs` snapshot from initial
-        // page load -- graphs.data/.layout never change after that
-        // first render, so react()'ing with them would silently
-        // discard anything applied since, e.g. the county-hover
-        // customdata/hovertemplate restyle and the year-slider's
-        // coloraxis updates. This was the actual bug behind hover
-        // working on the AK/HI insets (whose domain changes here force
-        // Plotly to rebuild them from its own current internal state)
-        // but not the main map (whose domain doesn't change here, so
-        // react() was overwriting its trace straight from stale data).
-        var newLayout = JSON.parse(JSON.stringify(chartDiv.layout));
-
-        // Continental map: fit its zoom to the real chart div size,
-        // the same way the insets below are fit to their own square
-        // boxes. The server's zoom=3.3 is only a fixed guess tuned for
-        // a typical desktop window -- zoom controls meters-per-pixel,
-        // so a much smaller box (a phone's viewport) always shows a
-        // smaller real-world area than a bigger one at that same
-        // fixed zoom, which is why this looked fine on desktop but too
-        // zoomed in (cropped) on mobile. mapBounds.mapbox (conti_bounds)
-        // was already being sent to the client for exactly this, just
-        // never consumed.
-        if (mapBounds.mapbox && newLayout.mapbox) {
-          newLayout.mapbox.zoom = fitZoom(mapBounds.mapbox, chartW, chartH, 0.85);
+        // Continental map: zoom controls meters-per-pixel, so a phone's
+        // small box shows less of the country than a desktop's at the
+        // same zoom.
+        if (mapBounds.mapbox && layout.mapbox) {
+          layout.mapbox.zoom = fitZoom(mapBounds.mapbox, chartW, chartH, 0.85);
         }
 
         // AK/HI insets: equal-size square boxes, sized as a
         // percentage of the smaller viewport dimension so they scale
         // up on a bigger desktop window instead of staying phone-sized
         // (a domain of equal x/y *fractions* would not itself be
-        // square unless the viewport is square). Once the box is a
-        // known square, the same fitZoom used above just works -- it
-        // already picks whichever axis (lon or lat) is the tighter
-        // constraint. This padding (0.9) was doubled from its original
-        // 0.45 at the same time fitZoom() gained its -1 tile-convention
-        // correction above: the original low padding was itself
-        // unknowingly compensating for that same missing correction
-        // (a lower padding pretends the box is smaller, which also
-        // zooms out further), so leaving it at 0.45 once fitZoom was
-        // fixed properly would have applied the fix twice, zooming the
-        // insets out far more than intended -- confirmed on a real
-        // device. 0.9 (vs. the continental map's 0.85) keeps slightly
-        // more margin, consistent with the original rationale (a snug
-        // fit was clipping Hawaii's Big Island / Alaska's North Slope).
+        // square unless the viewport is square). 0.9 (vs. the
+        // continental map's 0.85) is as snug as it can go: tighter was
+        // clipping Hawaii's Big Island and Alaska's North Slope.
         var squarePx = Math.min(chartW, chartH) * 0.30;
         var marginPx = squarePx * 0.08;
         var insets = [
@@ -804,44 +864,39 @@
           {key: 'mapbox3', bounds: mapBounds.mapbox3, x0: marginPx * 2 + squarePx},
         ];
         insets.forEach(function(inset) {
-          if (!inset.bounds || !newLayout[inset.key]) return;
+          if (!inset.bounds || !layout[inset.key]) return;
           var x0 = inset.x0, x1 = inset.x0 + squarePx;
           var y0 = marginPx, y1 = marginPx + squarePx;
-          newLayout[inset.key].domain = {x: [x0 / chartW, x1 / chartW], y: [y0 / chartH, y1 / chartH]};
-          newLayout[inset.key].zoom = fitZoom(inset.bounds, squarePx, squarePx, 0.9);
-        });
-
-        return Plotly.react('chart', chartDiv.data, newLayout, config);
-      }
-
-      // Serialize every refit through one promise chain -- calling
-      // Plotly.react again on the same mapbox subplots before a prior
-      // call has finished can corrupt their rendering (this is likely
-      // what made the insets vanish on mobile: the browser fires a
-      // resize event almost immediately after load as the address bar
-      // collapses, which was racing with the initial refit).
-      var refitChain = Promise.resolve();
-      function scheduleRefit() {
-        refitChain = refitChain.then(refitMaps).catch(function(err) {
-          console.error('refitMaps failed:', err);
+          layout[inset.key].domain = {x: [x0 / chartW, x1 / chartW], y: [y0 / chartH, y1 / chartH]};
+          layout[inset.key].zoom = fitZoom(inset.bounds, squarePx, squarePx, 0.9);
         });
       }
 
-      // Plotly.newPlot returns a promise that resolves once the plot
-      // (including loading the mapbox tile styles) is actually ready;
-      // calling react()/relayout() before that resolves can silently
-      // no-op for mapbox subplots.
-      plotReady.then(scheduleRefit).catch(function(err) {
-        console.error('initial plot failed:', err);
-      });
+      // Plotly.relayout doesn't reliably resize a mapbox subplot's
+      // underlying map canvas when its domain changes after the
+      // initial draw (zoom-only changes are fine with relayout;
+      // domain changes are not) -- Plotly.react with a full new
+      // layout is the documented way to handle that kind of
+      // structural change. It has to start from chartDiv.data/.layout,
+      // which Plotly keeps up to date, not from `graphs`: that would
+      // undo whatever the year slider has changed since.
+      function refitMaps() {
+        // Nothing drawn yet, or already the right size.
+        if (!fittedSize || chartSize() === fittedSize) return;
+        var newLayout = JSON.parse(JSON.stringify(chartDiv.layout));
+        fitMaps(newLayout);
+        return Plotly.react(chartDiv, chartDiv.data, newLayout, config);
+      }
 
-      // Debounced: mobile viewport-height changes (address bar
-      // show/hide) can fire several resize events in quick succession.
-      var resizeTimer = null;
-      window.addEventListener('resize', function() {
-        clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(scheduleRefit, 250);
-      });
+      // County/state hover: the name and every year visited, e.g.
+      // "Greene County, OH -- 2015, 2018-2022".
+      var countyHoverText = mapBounds.countyHoverText;
+      if (countyHoverText) {
+        graphs.data.forEach(function(trace) {
+          trace.customdata = trace.locations.map(function(id) { return countyHoverText[id] || ''; });
+          trace.hovertemplate = '%{customdata}<extra></extra>';
+        });
+      }
 
       // Year slider: two modes, switched by the Up-to/Only segmented
       // control (#yearModeToggle). "cumulative" (default) shows every
@@ -856,191 +911,167 @@
       // encodes "how long ago", which isn't meaningful once already
       // filtered to one exact year. Both modes recolor entirely
       // client-side -- no server round-trip.
-      //
-      // coloraxis.cmax is rescaled to the slider's own cutoff on every
-      // move (cmin stays fixed at the true global floor) rather than
-      // left at whatever the page loaded with -- without this, the
-      // gradient's top end stays pinned to the *global* most-recent
-      // year (2026 right now) even while looking at, say, 2018, so most
-      // of the color range is wasted on years past the current cutoff
-      // and everything visible gets compressed into a narrow band.
-      // Rescaling to the cutoff means the fullest/darkest color always
-      // means "as recent as what you're currently looking at" --
-      // including in "only" mode, where every match then renders at the
-      // single darkest shade (all sharing z==cutoff==cmax) rather than
-      // whatever arbitrary position that year happens to sit at on a
-      // scale that still reserves room up to 2026.
       var slider = document.getElementById('yearSlider');
-      var sliderValueLabel = document.getElementById('yearSliderValue');
-      var modeButtons = document.querySelectorAll('.year-mode-btn');
-      var displayedCountEl = document.getElementById('displayedCount');
-
       if (slider && mapBounds.yearRange) {
         var YEAR_BASE = 2000;   // matches location_db.get_county_visits_dataframe()
         var UNVISITED_Z = -1;
-        var yearMin = mapBounds.yearRange[0];
         var yearMax = mapBounds.yearRange[1];
         // Empty for a county/state not yet in the ledger (pre-backfill
         // transitional state) -- falls back to v itself below.
         var firstVisitYear = mapBounds.firstVisitYear || {};
         var visitedYears = mapBounds.visitedYears || {};
+        var sliderValueLabel = document.getElementById('yearSliderValue');
+        var displayedCountEl = document.getElementById('displayedCount');
+        var modeButtons = document.querySelectorAll('.year-mode-btn');
         var currentMode = 'cumulative';
 
-        slider.min = yearMin;
+        slider.min = mapBounds.yearRange[0];
         slider.max = yearMax;
         slider.value = yearMax;
 
-        // Snapshot the true, unfiltered year for each trace so every
-        // slider move recomputes from the original data rather than
+        // Keep the true, unfiltered year for each trace so every slider
+        // move recomputes from the original data rather than
         // compounding on top of a previous filter.
-        var originalZ = graphs.data.map(function(trace) {
-          return trace.z ? trace.z.slice() : null;
-        });
+        var originalZ = graphs.data.map(function(trace) { return trace.z; });
 
-        function applyYearFilter() {
-          var cutoff = parseInt(slider.value, 10);
-          var cutoffOffset = cutoff - YEAR_BASE;
-
-          var traceIndices = [];
-          var newZ = [];
-          // Transparency for a filtered-out county/state rides along
-          // automatically here -- z gets set to UNVISITED_Z below,
-          // which always maps to colorscale_county's alpha-0 stop
-          // (cmin stays pinned to UNVISITED_Z, see below), no separate
-          // opacity array needed. (An earlier version pushed a parallel
-          // marker.opacity array instead -- reverted: on a trace that
-          // shares a coloraxis, marker.opacity=0 was found to suppress
-          // the border too, not just the fill. Baking alpha into the
-          // color itself, as colorscale_county now does server-side,
-          // doesn't have that problem.)
-          originalZ.forEach(function(z, idx) {
-            if (!z) return;
-            var locs = graphs.data[idx].locations || [];
-            traceIndices.push(idx);
-            newZ.push(z.map(function(v, i) {
-              var fips = locs[i];
-              if (currentMode === 'only') {
-                var years = visitedYears.hasOwnProperty(fips) ? visitedYears[fips] : [];
-                return years.indexOf(cutoffOffset) !== -1 ? cutoffOffset : UNVISITED_Z;
-              }
-              var firstYear = firstVisitYear.hasOwnProperty(fips) ? firstVisitYear[fips] : v;
-              return (v > UNVISITED_Z && firstYear > cutoffOffset) ? UNVISITED_Z : v;
-            }));
+        // One trace's colors for the slider's current year. A county or
+        // state that's filtered out gets UNVISITED_Z, which always maps
+        // to colorscale_county's fully transparent first color: that
+        // hides the fill and keeps the border. (marker.opacity was
+        // tried instead, and hid the border too.)
+        function yearsShown(traceIndex) {
+          var cutoff = slider.value - YEAR_BASE;
+          var ids = graphs.data[traceIndex].locations;
+          return originalZ[traceIndex].map(function(v, i) {
+            var id = ids[i];
+            if (currentMode === 'only') {
+              var years = visitedYears.hasOwnProperty(id) ? visitedYears[id] : [];
+              return years.indexOf(cutoff) !== -1 ? cutoff : UNVISITED_Z;
+            }
+            var firstYear = firstVisitYear.hasOwnProperty(id) ? firstVisitYear[id] : v;
+            return (v > UNVISITED_Z && firstYear > cutoff) ? UNVISITED_Z : v;
           });
-
-          sliderValueLabel.textContent = (currentMode === 'only' ? 'Only ' : 'Through ') + cutoff;
-
-          // Count against trace 0 (the main map) specifically, not a sum
-          // across all traces -- the AK/HI inset traces redraw a subset
-          // of the *same* counties/states shown on the main map (see
-          // main_df/ak_df/hi_df server-side), so summing every trace
-          // would double-count them.
-          var mainPos = traceIndices.indexOf(0);
-          if (displayedCountEl && mainPos !== -1) {
-            var displayedCount = newZ[mainPos].filter(function(v) { return v > UNVISITED_Z; }).length;
-            displayedCountEl.textContent = ' (' + displayedCount.toLocaleString() + ' visited ' +
-              (currentMode === 'only' ? 'only in ' : 'up to ') + cutoff + ')';
-          }
-
-          // cmin deliberately stays UNVISITED_Z, not yearMin -- pinning it
-          // to the exact ledger floor put whichever county holds that
-          // floor exactly at position 0 of the gradient on every single
-          // reachable cutoff, which maps to colorscale_county's special
-          // pale override color (meant for "barely more recent than
-          // nothing"), not a true value -- a real find from testing:
-          // the county that defines the floor is exactly the one this
-          // made hardest to see. UNVISITED_Z leaves genuine headroom
-          // below every real year, however far back it goes.
-          Plotly.update('chart', {z: newZ}, {'coloraxis.cmin': UNVISITED_Z, 'coloraxis.cmax': cutoffOffset}, traceIndices);
         }
 
-        slider.addEventListener('input', applyYearFilter);
+        function updateLabels() {
+          sliderValueLabel.textContent = (currentMode === 'only' ? 'Only ' : 'Through ') + slider.value;
+          // Counted on the main map (trace 0) alone: the Alaska and
+          // Hawaii maps repeat some of the same counties/states.
+          var count = yearsShown(0).filter(function(v) { return v > UNVISITED_Z; }).length;
+          displayedCountEl.textContent = ' (' + count.toLocaleString() + ' visited ' +
+            (currentMode === 'only' ? 'only in ' : 'up to ') + slider.value + ')';
+        }
 
+        // The labels follow the slider at once. The map takes longer to
+        // recolor, so at most one redraw waits at a time, and it uses
+        // whatever year the slider is on when it starts: years passed
+        // over in between are skipped, and the last one always shows.
+        var redrawWaiting = false;
+        function yearChanged() {
+          updateLabels();
+          if (redrawWaiting) return;
+          redrawWaiting = true;
+          queueRedraw(function() {
+            return new Promise(requestAnimationFrame).then(function() {
+              redrawWaiting = false;
+              return Plotly.update(
+                chartDiv,
+                {z: graphs.data.map(function(trace, i) { return yearsShown(i); })},
+                {'coloraxis.cmax': slider.value - YEAR_BASE});
+            });
+          });
+        }
+        slider.addEventListener('input', yearChanged);
         modeButtons.forEach(function(btn) {
           btn.addEventListener('click', function() {
             if (btn.classList.contains('active')) return;
             modeButtons.forEach(function(b) { b.classList.remove('active'); });
             btn.classList.add('active');
             currentMode = btn.dataset.mode;
-            applyYearFilter();
+            yearChanged();
           });
         });
 
-        // Initial paint: sets the label, banner count, and coloraxis
-        // range for the default (cumulative, cutoff = yearMax) state --
-        // one code path for this instead of duplicating slightly
-        // different setup logic inline.
-        applyYearFilter();
+        updateLabels();
+        graphs.data.forEach(function(trace, i) { trace.z = yearsShown(i); });
+        // The color scale ends at the slider's own year (cmax), so the
+        // strongest color always means "as recent as what you're looking
+        // at". It starts at UNVISITED_Z, not at the earliest year: the
+        // county holding that year would otherwise always get the
+        // scale's very first, nearly invisible color.
+        layout.coloraxis.cmin = UNVISITED_Z;
+        layout.coloraxis.cmax = yearMax - YEAR_BASE;
       }
 
-      // County hover: replace the Plotly-default (raw FIPS + internal
-      // offset year) with the county name and its full visited-years
-      // list, e.g. "Greene County, OH -- 2015, 2018-2022". Restyled once
-      // on load, not baked into the server-cached figure, for the same
-      // staleness reason firstVisitYear above is computed fresh per
-      // request rather than cached -- see serve_county_graph.
-      var countyHoverText = mapBounds.countyHoverText;
-      if (countyHoverText) {
-        var hoverTraceIndices = [];
-        var customdataUpdate = [];
-        graphs.data.forEach(function(trace, idx) {
-          // Skip the state-boundary overlay trace (hoverinfo:'skip',
-          // added deliberately so it can't swallow county hover -- see
-          // serve_county_graph). Restyling it with a real hovertemplate
-          // anyway re-enables its hover despite hoverinfo:'skip', and
-          // since it's the topmost trace covering the whole map with
-          // blank customdata (its locations are state codes, never
-          // matched in countyHoverText), it wins hover almost
-          // everywhere -- the actual bug behind "only a few counties
-          // have tooltips, and they swallow the mouseover around them."
-          if (!trace.locations || trace.hoverinfo === 'skip') return;
-          hoverTraceIndices.push(idx);
-          customdataUpdate.push(trace.locations.map(function(fips) {
-            return countyHoverText[fips] || '';
-          }));
-        });
-        Plotly.restyle('chart', {customdata: customdataUpdate, hovertemplate: '%{customdata}<extra></extra>'}, hoverTraceIndices);
-      }
+      {% if state_lines_url %}
+      // State borders over the county ones. As lines on the map rather
+      // than another set of shapes, they stay out of the way of hovering
+      // and don't have to be processed again when the colors change.
+      layout.mapbox.layers = layout.mapbox.layers.concat([{
+        sourcetype: 'geojson',
+        source: location.origin + {{ state_lines_url | tojson }},
+        type: 'line',
+        color: '#000',
+        line: {width: 2},
+      }]);
+      {% endif %}
+
+      var plotReady = attachOutlines(graphs.data).then(function() {
+        fitMaps(layout);
+        var drawn = Plotly.newPlot(chartDiv, graphs.data, layout, config);
+        var map = chartDiv._fullLayout.mapbox._subplot.map;
+        // Borders get thinner as the view widens: `far` pixels while much
+        // of the country is in view, `near` from about the size of one
+        // state. The state borders thin out less than the county ones, so
+        // they still stand out.
+        function borderWidth(far, near) {
+          return ['interpolate', ['linear'], ['zoom'], 4, far, 6.5, near];
+        }
+        {% if state_lines_url %}
+        // Over 3,000 county borders would crowd out the colors otherwise.
+        sizeByZoom(map, '-line', 'line-width', borderWidth(0.25, 1));
+        // The state lines are the last of layout.mapbox.layers, which
+        // Plotly names by position.
+        sizeByZoom(map, '-mapbox-' + (layout.mapbox.layers.length - 1), 'line-width', borderWidth(1.4, 2));
+        {% elif show_year_slider %}
+        sizeByZoom(map, '-line', 'line-width', borderWidth(1, 1.5));
+        {% endif %}
+        // Tiny-country dots on /countries: a size that looks right
+        // zoomed in would cover all of Italy on the world map.
+        sizeByZoom(map, '-circle', 'circle-radius', ['interpolate', ['linear'], ['zoom'], 2, 2.5, 10, 15]);
+        return drawn;
+      });
+
+      var status = document.getElementById('mapStatus');
+      redraws = plotReady.catch(function(err) {
+        console.error('drawing the map failed:', err);
+        // One background picture that didn't load ends up here as well,
+        // with the map itself fine.
+        return Boolean(chartDiv.querySelector('canvas'));
+      }).then(function(drawn) {
+        if (drawn) {
+          status.hidden = true;
+          return;
+        }
+        status.textContent = "The map couldn't load.";
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = 'Try again';
+        retry.addEventListener('click', function() { location.reload(); });
+        status.appendChild(retry);
+      });
+
+      // Watches the chart itself rather than the window: a phone's
+      // address bar sliding away resizes the window but not the map, and
+      // refitting then would only undo the visitor's own zoom. Debounced
+      // because turning a phone changes the size several times over.
+      var resizeTimer = null;
+      new ResizeObserver(function() {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function() { queueRedraw(refitMaps); }, 250);
+      }).observe(chartDiv);
     })();
     {% endif %}
-
-    // Micro-country markers (see the /countries route -- currently
-    // just Vatican): a fixed pixel size looks fine zoomed in close,
-    // but the same size dwarfs a whole country like Italy at
-    // world-view zoom. Scale it against the map's current zoom
-    // instead of a constant. Not page-gated by a template flag --
-    // just detects whether this figure has a scattermapbox trace at
-    // all, so it's a no-op on every other page.
-    (function() {
-      var starTraceIndex = graphs.data.findIndex(function(t) { return t.type === 'scattermapbox'; });
-      if (starTraceIndex === -1) return;
-
-      var chartDiv = document.getElementById('chart');
-      var MIN_ZOOM = 2, MAX_ZOOM = 10;
-      var MIN_SIZE = 5, MAX_SIZE = 30;
-
-      function sizeForZoom(zoom) {
-        var t = Math.max(0, Math.min(1, (zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)));
-        return MIN_SIZE + t * (MAX_SIZE - MIN_SIZE);
-      }
-
-      function updateStarSize() {
-        // Re-read the map's current zoom from the chart's own layout
-        // rather than the relayout event payload -- simpler than
-        // depending on exactly which keys a given interaction (pan
-        // vs. zoom vs. pinch) happens to include, and it's always
-        // kept in sync by Plotly after any relayout regardless.
-        var zoom = chartDiv.layout.mapbox.zoom;
-        Plotly.restyle('chart', {'marker.size': [sizeForZoom(zoom)]}, [starTraceIndex]);
-      }
-
-      plotReady.then(function() {
-        updateStarSize();
-        chartDiv.on('plotly_relayout', updateStarSize);
-      }).catch(function(err) {
-        console.error('star zoom-scaling setup failed:', err);
-      });
-    })();
 
     // Add Country: submit via fetch() instead of a normal browser
     // navigation, so success/failure shows up as a small inline
@@ -1123,9 +1154,7 @@
       // sync with whatever the server would show on a real reload,
       // since it's the exact same rendering code producing both.
       // Only worth doing on /countries: it's the only page an added
-      // country could possibly change, and re-fetching a full page
-      // (multiple MB on /counties or /states) just to no-op-refresh
-      // an unrelated map would be pure waste.
+      // country could possibly change.
       function refreshCountriesMap() {
         return fetch(window.location.href, {credentials: 'same-origin'})
           .then(function(resp) { return resp.text(); })
@@ -1144,27 +1173,11 @@
               if (m) newGraphs = JSON.parse(m[1]);
             });
             if (newGraphs) {
-              return Plotly.react('chart', newGraphs.data, newGraphs.layout, config);
+              return attachOutlines(newGraphs.data).then(function() {
+                return Plotly.react(chartDiv, newGraphs.data, newGraphs.layout, config);
+              });
             }
           });
-      }
-
-      // Runs map refreshes one at a time rather than however they
-      // happen to be triggered -- calling Plotly.react() again on a
-      // mapbox subplot before a previous call has finished can
-      // corrupt its rendering (the same class of bug the counties/
-      // states insets hit from an overlapping resize; see refitChain
-      // in the mapbox_bounds_json block above). Submitting or undoing
-      // several countries in quick succession is the same risk here.
-      // Callers that don't need to wait for the redraw (the undo
-      // button re-enabling, in particular) should call this without
-      // chaining off its return value.
-      var mapRefreshChain = Promise.resolve();
-      function scheduleMapRefresh() {
-        mapRefreshChain = mapRefreshChain.then(refreshCountriesMap).catch(function(err) {
-          console.error('map refresh failed:', err);
-        });
-        return mapRefreshChain;
       }
 
       form.addEventListener('submit', function(event) {
@@ -1201,7 +1214,7 @@
               }
 
               if (isCountriesPage) {
-                scheduleMapRefresh();
+                queueRedraw(refreshCountriesMap);
               }
             } else {
               showMessage((result.data && result.data.error) || 'Something went wrong.', 'error');
@@ -1243,11 +1256,9 @@
               // have to wait for the (slower) redraw before the next
               // undo click is allowed, only for the actual undo
               // request, which has already finished by this point.
-              // scheduleMapRefresh still serializes it against any
-              // other pending refresh, so this doesn't reopen the
-              // overlapping-Plotly.react() risk noted above.
+              // queueRedraw keeps it from overlapping another refresh.
               if (isCountriesPage) {
-                scheduleMapRefresh();
+                queueRedraw(refreshCountriesMap);
               }
             } else {
               // Didn't apply -- put it back so the user can retry.
