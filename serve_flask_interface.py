@@ -44,7 +44,12 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 # credentials tar. Reading a larger one stops with a 413.
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 
+# The login site's public address, which browsers get sent to.
 AUTHELIA_URL='https://auth.exploretheworld.tech'
+# The same Authelia, reached directly over the Docker network. Only used by
+# this server, to check a login: about 4 ms, instead of about 230 ms going
+# out through the Cloudflare tunnel and back on every request.
+AUTHELIA_INTERNAL_URL='http://authelia:9091'
 
 # /api/nearest_location's "within 15 minutes" cutoff, and -- when both
 # bracketing points are farther than that -- the max distance between
@@ -132,6 +137,28 @@ def _login_url(return_to):
     return f"{AUTHELIA_URL}/?rd={quote(return_to, safe='')}"
 
 
+def _encode_path(lats, lons):
+    # A track as one short string, in Google's "encoded polyline" format:
+    # each point is the difference from the one before it, rounded to 5
+    # decimals (about 1 m), so a point takes about 3 characters instead of
+    # about 43. decodePath() in templates/googlemaps/gmapjs.html reads it.
+    encoded = []
+    prev_lat = prev_lon = 0
+    for lat, lon in zip(lats, lons):
+        lat = round(lat * 1e5)
+        lon = round(lon * 1e5)
+        for diff in (lat - prev_lat, lon - prev_lon):
+            # The lowest bit holds the sign, the rest the size.
+            val = ~(diff << 1) if diff < 0 else diff << 1
+            while val >= 0x20:
+                encoded.append(chr((0x20 | (val & 0x1f)) + 63))
+                val >>= 5
+            encoded.append(chr(val + 63))
+        prev_lat = lat
+        prev_lon = lon
+    return ''.join(encoded)
+
+
 def _escape_properties_value(value):
     # Java .properties syntax -- ':' and '=' are both valid key/value
     # separators, so a value containing either has to escape it (already
@@ -182,7 +209,7 @@ def authelia_required(f):
 
         # 3. (Optional but Recommended) Verify the cookie with Authelia's API
         # This prevents someone from just making up a fake cookie
-        verify_url = f"{AUTHELIA_URL}/api/verify?rd={quote(clean_url, safe='')}"
+        verify_url = f"{AUTHELIA_INTERNAL_URL}/api/verify?rd={quote(clean_url, safe='')}"
         try:
             # allow_redirects=False: we only care about the status code here.
             # Following Authelia's own redirect chain server-side was the
@@ -1536,7 +1563,7 @@ class FlaskApp(FlaskView):
         # stays manageable for both the server and the browser.
         data = self.database.retrieve_points(start_utc = start_utc, end_utc = end_utc, max_points = 100000)
 
-        polyline_path = []
+        encoded_path = ''
         markers = []
 
         if len(data) > 0:
@@ -1561,8 +1588,7 @@ class FlaskApp(FlaskView):
                                                 '''} \
                             for ridx in range(len(data)) ]
             else:
-                polyline_path = [{'lat': data_lats[ridx], 'lng': data_lons[ridx]} \
-                    for ridx in range(len(data))]
+                encoded_path = _encode_path(data_lats, data_lons)
 
             c_lat, c_lon, zoom = self.__calc_map_center(data_lats, data_lons)
 
@@ -1583,7 +1609,6 @@ class FlaskApp(FlaskView):
 
         else:
             zoom = 3
-            polyline_path = []
             c_lat = 45
             c_lon = -85
             bounds_sw = None
@@ -1603,7 +1628,6 @@ class FlaskApp(FlaskView):
                     "z-index:200;"
                 ),
                 zoom=zoom,
-                # polylines=[polyline_path],
                 markers=markers
             )
 
@@ -1613,7 +1637,8 @@ class FlaskApp(FlaskView):
                 "stroke_color": "#0AB0DE",
                 "stroke_opacity": 1.0,
                 "stroke_weight": 3,
-                "path": polyline_path,
+                # Not "path": flask_googlemaps only takes a list there.
+                "encoded_path": encoded_path,
             }
             plinemap = Map(
                 identifier="plinemap",

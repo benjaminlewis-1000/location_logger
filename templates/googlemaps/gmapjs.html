@@ -13,8 +13,6 @@
 {%  endif %}
 
 
-<script src="https://unpkg.com/deck.gl@^7.0.0/dist.min.js"></script>
-
 <style type="text/css">
       #{{gmap.identifier}} { {{gmap.style}} }
 </style>
@@ -194,7 +192,7 @@
                 strokeColor: raw_polylines[i].stroke_color,
                 strokeOpacity: raw_polylines[i].stroke_opacity,
                 strokeWeight: raw_polylines[i].stroke_weight,
-                path: raw_polylines[i].path,
+                path: 'encoded_path' in raw_polylines[i] ? decodePath(raw_polylines[i].encoded_path) : raw_polylines[i].path,
                 map: {{gmap.varname}},
                 geodesic: true
             });
@@ -212,6 +210,29 @@
         {% if gmap.cluster %}
     	    var markerCluster = new MarkerClusterer({{gmap.varname}}, {{gmap.varname}}_markers, {'imagePath': "{{gmap.cluster_imagepath}}", 'gridSize': {{gmap.cluster_gridsize}}});
         {% endif %}
+    }
+
+    // Turns the string made by _encode_path() in serve_flask_interface.py
+    // back into a list of points.
+    function decodePath(path) {
+        var points = [];
+        var pos = 0;
+        function nextDiff() {
+            var val = 0, shift = 0, chunk;
+            do {
+                chunk = path.charCodeAt(pos++) - 63;
+                val |= (chunk & 0x1f) << shift;
+                shift += 5;
+            } while (chunk >= 0x20);
+            return (val & 1) ? ~(val >> 1) : val >> 1;
+        }
+        var lat = 0, lng = 0;
+        while (pos < path.length) {
+            lat += nextDiff();
+            lng += nextDiff();
+            points.push({lat: lat / 1e5, lng: lng / 1e5});
+        }
+        return points;
     }
 
     function getInfoCallback(map, content) {
