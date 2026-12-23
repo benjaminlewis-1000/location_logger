@@ -14,12 +14,14 @@ import config
 import requests
 import colorsys
 import geopandas as gpd
+import gzip
 import hashlib
 import hmac
 import json
 import jsonpickle
 import location_db
 import log_setup
+import map_shapes
 import math
 import numpy as np
 import os
@@ -461,11 +463,30 @@ class FlaskApp(FlaskView):
         for cc in range(len(cls.counties['features'])):
             cls.counties['features'][cc]['properties']['GEO_ID'] = re.sub(r'0500000US', '', cls.counties['features'][cc]['properties']['GEO_ID'])
 
+        # The outlines each map draws, served as files of their own by
+        # serve_shapes (see map_shapes.py). The figures only carry ids,
+        # and the page matches the two up.
+        cls.shape_files = map_shapes.ShapeFiles()
+        cls.county_shapes_url = cls.shape_files.add('counties', map_shapes.compact(cls.counties['features']))
+
         # World country outlines for the /countries choropleth, id'd by
         # ISO alpha-3 code (matches location_db's countries.code_3) --
         # see config.world_country_json for provenance.
         with open(config.world_country_json, 'rb') as geodata:
-            cls.world_countries_geojson = json.load(geodata)
+            world_countries = json.load(geodata)
+        cls.country_shapes_url = cls.shape_files.add('countries', map_shapes.compact(world_countries['features']))
+
+        # Countries too small to see on a world map (Vatican, Monaco, San
+        # Marino, ...), with the point to mark instead: any whose bounding
+        # box is under half a degree corner to corner. That was picked by
+        # eyeballing the real sizes, and leaves out small countries that
+        # are still visible, like Luxembourg and Qatar.
+        cls.tiny_country_centers = {}
+        for feature in world_countries['features']:
+            geom = shape(feature['geometry'])
+            minx, miny, maxx, maxy = geom.bounds
+            if math.hypot(maxx - minx, maxy - miny) < 0.5:
+                cls.tiny_country_centers[feature['id']] = (geom.centroid.x, geom.centroid.y)
 
         # Precompute lon/lat bounds for the Alaska/Hawaii inset maps,
         # so their default center/zoom and pan limits are derived from
@@ -508,18 +529,13 @@ class FlaskApp(FlaskView):
         states_gdf['state_abbrev'] = states_gdf['GEO_ID'].map(fips_to_state)
         states_gdf = states_gdf.dropna(subset=['state_abbrev'])
         states_gdf = states_gdf.dissolve(by='state_abbrev').reset_index()
-        cls.states_geojson = {
-                'type': 'FeatureCollection',
-                'features': [
-                        {
-                            'type': 'Feature',
-                            'id': row['state_abbrev'],
-                            'properties': {'name': config.abbrev_to_us_state.get(row['state_abbrev'], row['state_abbrev'])},
-                            'geometry': mapping(row['geometry']),
-                        }
-                        for _, row in states_gdf.iterrows()
-                    ],
-            }
+        states = map_shapes.compact([
+                {'id': row['state_abbrev'], 'geometry': mapping(row['geometry'])}
+                for _, row in states_gdf.iterrows()
+            ])
+        cls.state_shapes_url = cls.shape_files.add('states', states)
+        # The same borders as plain lines, drawn over the /counties map.
+        cls.state_lines_url = cls.shape_files.add('state_lines', map_shapes.border_lines(states))
 
         # Name/code list for the Add Country autocomplete (see
         # inject_country_list() below) -- name/codes are static once
@@ -691,46 +707,24 @@ class FlaskApp(FlaskView):
         # rides along automatically: a county that drops out of "visited
         # by year X" gets z set to UNVISITED_Z, which always maps to this
         # colorscale's alpha-0 stop (coloraxis.cmin stays pinned there).
-        # Solid black county borders (was thin grey #888/0.4) -- the old
-        # thin grey line read fine against an opaque fill, but with
-        # unvisited counties now transparent, it washed out against the
-        # basemap underneath. Bumped to black so outlines stay clearly
-        # visible regardless of fill. The state-boundary overlay below
-        # is bumped to match (now black too, width increased 1.5->2) so
-        # it still reads as visibly bolder than these county lines,
-        # preserving the county-vs-state line hierarchy rather than
-        # flattening it.
+        # Solid black county borders: a thin grey line washed out against
+        # the basemap now that unvisited counties are transparent. On the
+        # main map notdash.html thins them when zoomed out, and draws
+        # bolder state lines over them (self.state_lines_url).
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.counties, locations=main_df['FIPS'], z=main_df['year'],
+                locations=main_df['FIPS'], z=main_df['year'],
                 coloraxis='coloraxis', subplot='mapbox', name='',
                 marker_line_width=1.0, marker_line_color='#000',
             ))
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.counties, locations=ak_df['FIPS'], z=ak_df['year'],
+                locations=ak_df['FIPS'], z=ak_df['year'],
                 coloraxis='coloraxis', subplot='mapbox2', name='',
                 marker_line_width=1.0, marker_line_color='#000',
             ))
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.counties, locations=hi_df['FIPS'], z=hi_df['year'],
+                locations=hi_df['FIPS'], z=hi_df['year'],
                 coloraxis='coloraxis', subplot='mapbox3', name='',
                 marker_line_width=1.0, marker_line_color='#000',
-            ))
-        # State-boundary overlay on the main map only (not the AK/HI
-        # insets, which are already single-state views) -- a second
-        # trace drawn on top, transparent fill (its z/colorscale are
-        # irrelevant, chosen only so no fill color shows) and a
-        # thicker line than the county borders below it, so state lines
-        # read clearly at a glance even zoomed into county detail.
-        # hoverinfo='skip' keeps it from swallowing hover tooltips meant
-        # for the county layer underneath.
-        fig.add_trace(go.Choroplethmapbox(
-                geojson=self.states_geojson,
-                locations=[f['id'] for f in self.states_geojson['features']],
-                z=[0] * len(self.states_geojson['features']),
-                colorscale=[[0, 'rgba(0,0,0,0)'], [1, 'rgba(0,0,0,0)']],
-                showscale=False, subplot='mapbox', name='',
-                marker_line_width=2.0, marker_line_color='#000',
-                hoverinfo='skip',
             ))
 
         fig.update_layout(
@@ -980,6 +974,8 @@ class FlaskApp(FlaskView):
                 page_title='OwnTracks - Visited Counties',
                 full_bleed_map=True,
                 mapbox_bounds_json=mapbox_bounds_json,
+                shapes_url=self.county_shapes_url,
+                state_lines_url=self.state_lines_url,
                 show_year_slider=True,
                 route_summary=route_summary)
         # return "<h1>This is my indexpage2</h1>"
@@ -1117,7 +1113,7 @@ class FlaskApp(FlaskView):
 
         fig = go.Figure()
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.world_countries_geojson, locations=country_df['iso_3'],
+                locations=country_df['iso_3'],
                 # +0.5: the middle of each category's z-slice, so it's
                 # unambiguously inside its own step rather than sitting
                 # right on a boundary between two colors. This z is
@@ -1137,12 +1133,9 @@ class FlaskApp(FlaskView):
 
         # Visited micro-countries (Vatican, Monaco, San Marino, ...)
         # are a sub-pixel dot on a world map -- their choropleth fill
-        # is technically there but never visible. Flag any visited
-        # country whose bounding-box diagonal is under this threshold
-        # (picked by eyeballing the actual size distribution: it
-        # catches true microstates/city-states without also flagging
-        # merely-small-but-still-visible countries like Luxembourg or
-        # Qatar) with a marker at its centroid instead.
+        # is technically there but never visible. They get a marker at
+        # their centroid instead (see tiny_country_centers). Its size
+        # here is only a fallback: notdash.html scales it with the zoom.
         #
         # mode='markers' (a plain circle), not marker(symbol='star') or
         # mode='text' with a star glyph -- both were tried and neither
@@ -1158,31 +1151,13 @@ class FlaskApp(FlaskView):
         # plain circle marker compiles to a *circle* layer instead,
         # which isn't part of that collision system at all -- it
         # always draws.
-        TINY_COUNTRY_DIAGONAL_DEGREES = 0.5
-        iso3_to_name = dict(zip(country_df['iso_3'], country_df['name']))
-        id_to_geometry = {f['id']: f['geometry'] for f in self.world_countries_geojson['features']}
-
-        star_lons, star_lats, star_names = [], [], []
-        for code in visited_codes:
-            if code not in id_to_geometry:
-                # Some places in countries.csv aren't drawn separately in
-                # the map file (Guadeloupe, French Guiana, Svalbard, ...).
-                # Nothing to put on the map, but they still count and
-                # still get a card in the list below it.
-                continue
-            geom = shape(id_to_geometry[code])
-            minx, miny, maxx, maxy = geom.bounds
-            if math.hypot(maxx - minx, maxy - miny) < TINY_COUNTRY_DIAGONAL_DEGREES:
-                centroid = geom.centroid
-                star_lons.append(centroid.x)
-                star_lats.append(centroid.y)
-                star_names.append(iso3_to_name[code])
-
-        if star_lons:
+        tiny_df = country_df[(country_df['visited'] == True) & country_df['iso_3'].isin(list(self.tiny_country_centers))]
+        if len(tiny_df) > 0:
+            tiny_centers = [self.tiny_country_centers[code] for code in tiny_df['iso_3']]
             fig.add_trace(go.Scattermapbox(
-                    lon=star_lons, lat=star_lats,
+                    lon=[lon for lon, lat in tiny_centers], lat=[lat for lon, lat in tiny_centers],
                     mode='markers', marker=dict(size=16, color='#000000'),
-                    customdata=star_names, hovertemplate='%{customdata}<extra></extra>',
+                    customdata=tiny_df['name'], hovertemplate='%{customdata}<extra></extra>',
                     subplot='mapbox', showlegend=False,
                 ))
 
@@ -1219,17 +1194,7 @@ class FlaskApp(FlaskView):
             full_bleed_map=True,
             show_country_bar=True,
             page_title='OwnTracks - Visited Countries',
-            # No bounds to fit (this page's zoom/center is a deliberate
-            # fixed default, not bounds-derived -- see the comment on
-            # mapbox.zoom above). Still needs a truthy value here so
-            # notdash.html's shared resize-recovery refit actually runs
-            # on this page: without it, nothing redraws the mapbox
-            # subplot once mobile's address-bar-collapse resize settles,
-            # which is the same already-documented cause of the AK/HI
-            # insets briefly vanishing on mobile (see refitMaps's own
-            # comment) -- here it instead left the single world subplot
-            # visibly off-center against the final, settled viewport.
-            mapbox_bounds_json=json.dumps({}))
+            shapes_url=self.country_shapes_url)
 
 
     @route('/states')
@@ -1248,11 +1213,10 @@ class FlaskApp(FlaskView):
         # problem), colored by visit year -- unlike /countries, states
         # does track that, so keep the gradient + year slider instead
         # of switching to a binary visited/unvisited color. State
-        # outlines come from self.states_geojson (counties dissolved up
-        # to state boundaries at startup, see _initilization). AK/HI
-        # are included on the main map (not just their insets) so
-        # panning/zooming out to their true location shows them
-        # colored rather than a blank basemap.
+        # outlines are the counties dissolved up to state boundaries at
+        # startup (see _initilization). AK/HI are included on the main
+        # map (not just their insets) so panning/zooming out to their
+        # true location shows them colored rather than a blank basemap.
         main_df = state_df
         ak_df = state_df[state_df['state'] == 'AK']
         hi_df = state_df[state_df['state'] == 'HI']
@@ -1265,17 +1229,17 @@ class FlaskApp(FlaskView):
         # county borders -- /states has no separate overlay trace, so
         # this is the only line work on this page.
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.states_geojson, locations=main_df['state'], z=main_df['year'],
+                locations=main_df['state'], z=main_df['year'],
                 coloraxis='coloraxis', subplot='mapbox', name='',
                 marker_line_width=1.5, marker_line_color='#000',
             ))
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.states_geojson, locations=ak_df['state'], z=ak_df['year'],
+                locations=ak_df['state'], z=ak_df['year'],
                 coloraxis='coloraxis', subplot='mapbox2', name='',
                 marker_line_width=1.5, marker_line_color='#000',
             ))
         fig.add_trace(go.Choroplethmapbox(
-                geojson=self.states_geojson, locations=hi_df['state'], z=hi_df['year'],
+                locations=hi_df['state'], z=hi_df['year'],
                 coloraxis='coloraxis', subplot='mapbox3', name='',
                 marker_line_width=1.5, marker_line_color='#000',
             ))
@@ -1359,8 +1323,26 @@ class FlaskApp(FlaskView):
                 more_html=state_cards,
                 full_bleed_map=True,
                 mapbox_bounds_json=mapbox_bounds_json,
+                shapes_url=self.state_shapes_url,
                 show_year_slider=True)
 
+
+    @route('/shapes/<file_name>')
+    # No login: this is public map data with nothing about visits in it,
+    # and the map's own background loader fetches some of it.
+    def serve_shapes(self, file_name):
+        body = self.shape_files.get(file_name)
+        if body is None:
+            abort(404)
+        response = Response(body, mimetype='application/json')
+        if 'gzip' in request.accept_encodings:
+            response.headers['Content-Encoding'] = 'gzip'
+        else:
+            response.set_data(gzip.decompress(body))
+        response.headers['Vary'] = 'Accept-Encoding'
+        # Safe to keep for good: the name changes whenever the contents do.
+        response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+        return response
 
     @route('/Owntracks Profile', methods=['GET'])
     @_rate_limited(min_interval_seconds=3)
