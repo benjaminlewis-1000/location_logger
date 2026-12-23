@@ -1078,6 +1078,12 @@ class locationDB:
         self.conn.execute(d_query)
         self.conn.commit()
 
+    def count_points(self, start_utc: int, end_utc: int):
+        pc = self.positions.c
+        return self.conn.execute(
+                select(func.count()).select_from(self.positions)
+                .where(pc.utc_time >= start_utc, pc.utc_time <= end_utc)).scalar()
+
     def retrieve_points(self, start_utc: int, end_utc: int, max_points: int = None):
         # With max_points, a range holding more rows than that comes back
         # as an even sample of about max_points rows. The sampling happens
@@ -1086,8 +1092,7 @@ class locationDB:
         in_range = [pc.utc_time >= start_utc, pc.utc_time <= end_utc]
 
         if max_points is not None:
-            num_rows = self.conn.execute(
-                    select(func.count()).select_from(self.positions).where(*in_range)).scalar()
+            num_rows = self.count_points(start_utc, end_utc)
             if num_rows > max_points:
                 # True for max_points out of every num_rows consecutive ids,
                 # evenly spread.
@@ -1194,7 +1199,7 @@ class locationDB:
 
         assert default_end in ['now', '1970']
 
-        if re.match(r'\d+-\d+.?\d+ \d+.?\d+.?\d+', end_string):
+        if re.match(r'\d+-\d+.?\d+[ T]\d+.?\d+.?\d+', end_string):
             specific = True
         else:
             specific = False
@@ -1227,7 +1232,7 @@ class locationDB:
             else:
                 start = datetime.now()
     
-        if re.match(r'\d+-\d+.?\d+ \d+.?\d+.?\d+', start_string):
+        if re.match(r'\d+-\d+.?\d+[ T]\d+.?\d+.?\d+', start_string):
             specific = True
         else:
             specific = False

@@ -81,20 +81,6 @@
   background-color: royalblue;
 }
 
-.button-container{
-    display: flex;
-    position: absolute;
-    top: 80px;
-    height: 50px;
-    z-index: 300;
-}
-
-#main-map{
-    position: absolute;
-    bottom: 20px;
-    top: unset;
-}
-
 .chart{
     top: 140px;
     position: absolute;
@@ -104,13 +90,6 @@ table {
     left: 80%;
     position: relative;
     border: 1px solid;
-}
-
-.top-right-nav {
-  position: absolute;
-  top: 20px;
-  right: 60px;
-  z-index: 1000; /* Ensures it stays above the map */
 }
 
 .logout-btn {

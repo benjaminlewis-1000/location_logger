@@ -1,0 +1,346 @@
+/* The main map page: a bar on top, the map filling the rest. */
+html, body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh; /* the part a phone really shows, without its address bar */
+  overflow: hidden;
+  font-family: sans-serif;
+}
+
+.map-area {
+  position: relative;
+  z-index: 0; /* keeps the map's own layers under the bar's menus */
+  flex: 1;
+  min-height: 0;
+}
+
+.map-note {
+  position: absolute;
+  z-index: 1;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 130px); /* clear of the zoom buttons */
+  padding: 0.5rem 0.8rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.map-note:empty {
+  display: none;
+}
+
+/* The bar. Same look as the other pages. */
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  padding: 0.4rem 0.5rem;
+  background: #fff;
+}
+
+.nav-toggle,
+.range-toggle,
+.range-submit {
+  border: none;
+  border-radius: 5px;
+  padding: 8px 14px;
+  background: dodgerblue;
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: bold;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nav-toggle:hover,
+.range-submit:hover {
+  background: royalblue;
+}
+
+.range-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  border: 1px solid #bbb;
+  padding: 7px 12px;
+  background: #fff;
+  color: #222;
+  letter-spacing: normal;
+  line-height: 1.2;
+  white-space: normal; /* two dates can take two lines */
+}
+
+.nav-menu,
+.range-panel {
+  display: none;
+  flex-direction: column;
+  position: absolute;
+  top: 100%;
+  left: 0.5rem;
+  margin-top: 0.3rem;
+  box-sizing: border-box;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.nav-menu.open,
+.range-panel.open {
+  display: flex;
+}
+
+.nav-menu {
+  gap: 0.3rem;
+  min-width: 160px;
+  padding: 0.4rem;
+}
+
+.nav-menu .btn {
+  position: static;
+  margin: 0;
+  text-align: left;
+}
+
+/* Dates */
+.range-panel {
+  right: 0.5rem;
+  gap: 0.9rem;
+  max-width: 420px;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 0.8rem;
+  font-size: 0.9rem;
+}
+
+.range-choices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.4rem;
+}
+
+.range-choices a {
+  padding: 0.65rem 0.3rem;
+  border: 1px solid #bbb;
+  border-radius: 6px;
+  color: #222;
+  font-size: 0.85rem;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.range-choices a:hover {
+  background: #eef5ff;
+}
+
+.range-choices a.active {
+  border-color: dodgerblue;
+  background: dodgerblue;
+  color: #fff;
+  font-weight: bold;
+}
+
+.range-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+/* A date and time together need the full width. */
+.range-dates.with-times {
+  grid-template-columns: 1fr;
+}
+
+.range-dates label {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.range-dates input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid #bbb;
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  font-size: 1rem; /* any smaller and iPhones zoom in when it's tapped */
+}
+
+.times-toggle {
+  justify-self: start;
+  padding: 0.3rem 0;
+  border: none;
+  background: none;
+  color: #1a5fb4;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.range-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.points-switch {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.points-switch input {
+  appearance: none;
+  position: relative;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border-radius: 12px;
+  background: #999;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.points-switch input::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+
+.points-switch input:checked {
+  background: dodgerblue;
+}
+
+.points-switch input:checked::before {
+  transform: translateX(16px);
+}
+
+.range-submit {
+  padding: 0.7rem 1.6rem;
+}
+
+/* A point's popup on the map */
+.point-popup p {
+  margin: 0 0 0.6rem;
+  font-size: 0.85rem;
+}
+
+.point-popup p:empty {
+  display: none;
+}
+
+.point-popup button {
+  padding: 0.6rem 1rem;
+  border: none;
+  border-radius: 5px;
+  background: #f44336;
+  color: #fff;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.point-popup button:disabled {
+  opacity: 0.5;
+}
+
+/* Very narrow phones: two dates only just fit between the buttons. */
+@media (max-width: 359px) {
+  .top-bar {
+    gap: 0.3rem;
+  }
+
+  .top-bar .nav-toggle,
+  .top-bar .range-toggle,
+  .top-bar .logout-btn {
+    padding: 8px 9px;
+    font-size: 0.78rem;
+  }
+}
+
+/* With room for it, the dates sit in the bar itself. */
+@media (min-width: 900px) {
+  .range-toggle {
+    display: none;
+  }
+
+  .range-panel,
+  .range-panel.open {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem 1.2rem;
+    position: static;
+    flex: 1;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    box-shadow: none;
+    font-size: 0.85rem;
+  }
+
+  .range-choices {
+    display: flex;
+    gap: 0.3rem;
+  }
+
+  .range-choices a {
+    padding: 0.45rem 0.6rem;
+    font-size: 0.8rem;
+  }
+
+  .range-dates {
+    display: flex;
+    align-items: center;
+  }
+
+  .range-dates label {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .range-dates input {
+    width: auto;
+    padding: 0.35rem 0.5rem;
+    font-size: 0.85rem;
+  }
+
+  .range-submit {
+    padding: 8px 16px;
+  }
+}

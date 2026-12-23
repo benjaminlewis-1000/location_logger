@@ -164,6 +164,39 @@ def _encode_path(lats, lons):
     return ''.join(encoded)
 
 
+# The quick buttons beside the dates on the main map (?range=...). Each start
+# date is worked out when the page is opened, so a saved link stays current.
+MAP_RANGES = {
+        'today': 'Today',
+        '7d': 'Last 7 days',
+        '30d': 'Last 30 days',
+        '90d': 'Last 90 days',
+        'year': 'This year',
+        'all': 'All time',
+    }
+
+
+def _map_range_start(range_key):
+    today = datetime.combine(date.today(), datetime.min.time())
+    if range_key == 'year':
+        return today.replace(month=1, day=1)
+    if range_key == 'all':
+        return datetime(1970, 1, 1)
+    days = {'today': 0, '7d': 7, '30d': 30, '90d': 90}[range_key]
+    return today - timedelta(days=days)
+
+
+def _date_range_label(start, end):
+    # \u00a0 is a space that a line can't break at, so a date stays whole.
+    last = f"{end:%b}\u00a0{end.day},\u00a0{end.year}"
+    if start.date() == end.date():
+        return last
+    first = f"{start:%b}\u00a0{start.day}"
+    if start.year != end.year:
+        first += f",\u00a0{start.year}"
+    return f"{first}\u00a0\u2013 {last}"
+
+
 def _escape_properties_value(value):
     # Java .properties syntax -- ':' and '=' are both valid key/value
     # separators, so a value containing either has to escape it (already
@@ -1512,68 +1545,44 @@ class FlaskApp(FlaskView):
     @cross_origin(origin='*',headers=['Content-Type','Authorization'])
     def main_map(self):
 
-        today = date.today()
-        default_start = today - timedelta(days=90)
-        default_start = datetime.combine(default_start, datetime.min.time())
-
         vals = request.args
-        if 'start' in vals:
-            start, specific_start = self.database.calc_start( vals['start'], default_start='1970')
-        else:
-            start = default_start # dateutil.parser.parse('1970-1-1')
-            specific_start = False
-        if 'end' in vals:
-            end, specific_end = self.database.calc_end(vals['end'])
-        else:
-            end = datetime.now()
-            specific_end = False
+        range_key = vals.get('range')
+        if range_key not in MAP_RANGES:
+            # No dates asked for at all: show the last 90 days.
+            range_key = None if 'start' in vals or 'end' in vals else '90d'
 
-        if end < start:
-            et = end
-            end = start
-            start = et
+        if range_key:
+            start = _map_range_start(range_key)
+            end = datetime.now()
+            with_times = False
+        else:
+            start_text = vals.get('start')
+            end_text = vals.get('end')
+            start, end, with_times = self.__parse_date_range(start_text, end_text)
+            if end < start and start_text and end_text:
+                # Given the wrong way round. Read them again the other way
+                # rather than swapping the results: a start date means the
+                # start of that day, and an end date the end of it.
+                start, end, with_times = self.__parse_date_range(end_text, start_text)
 
         start_utc = int(start.strftime('%s'))
         end_utc = int(end.strftime('%s'))
-        if specific_start:
-            start_datetime = start.strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            start_datetime = start.strftime('%Y-%m-%d')
-        if specific_end:
-            end_datetime = end.strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            end_datetime = end.strftime('%Y-%m-%d')
 
         # At most about 100,000 points, evenly sampled, so an all-time range
         # stays manageable for both the server and the browser.
-        data = self.database.retrieve_points(start_utc = start_utc, end_utc = end_utc, max_points = 100000)
+        max_points = 100000
+        data = self.database.retrieve_points(start_utc = start_utc, end_utc = end_utc, max_points = max_points)
+        data = data[data.datetime.notnull()]
 
         encoded_path = ''
-        markers = []
+        # Set only when the points are to be shown one by one.
+        points = None
 
         if len(data) > 0:
-
-            null_dates = data.datetime.isnull()
-            not_null_dates = ~null_dates
-
-            data = data[not_null_dates]
-
             data_lats = data['lat'].tolist()
             data_lons = data['lon'].tolist()
-            data_ids = data['id'].tolist()
 
-            if 'points' in vals:
-                markers = [{'icon': 'http://maps.google.com/mapfiles/ms/icons/green-dot.png', 
-                                    'lat': data_lats[ridx], 
-                                    'lng': data_lons[ridx],
-                                    'infobox': f'''<form action="/execute_delete" method="post">
-                                                   <input type=hidden name=id value={data_ids[ridx]}>
-                                                   <button type='submit' name='delete' value='Delete'>Delete Point</button>
-                                                   </form>
-                                                '''} \
-                            for ridx in range(len(data)) ]
-            else:
-                encoded_path = _encode_path(data_lats, data_lons)
+            encoded_path = _encode_path(data_lats, data_lons)
 
             c_lat, c_lon, zoom = self.__calc_map_center(data_lats, data_lons)
 
@@ -1599,51 +1608,61 @@ class FlaskApp(FlaskView):
             bounds_sw = None
             bounds_ne = None
 
+        polylines = []
         if 'points' in vals:
-            sndmap = Map(
-                identifier="sndmap",
-                lat=c_lat,
-                lng=c_lon,
-                style=(
-                    "height:100%;"
-                    "width:100%;"
-                    "top:0;"
-                    "left:0;"
-                    "position:absolute;"
-                    "z-index:200;"
-                ),
-                zoom=zoom,
-                markers=markers
-            )
-
-            return render_template('mapview.html', map=sndmap, start=start_datetime, end=end_datetime, delete=False, points=True, bounds_sw=bounds_sw, bounds_ne=bounds_ne)
-        else:
-            polyline = {
+            points = {
+                'path': encoded_path,
+                # Each id as the difference from the one before: they mostly
+                # go up by one, so this is far shorter.
+                'id_steps': np.diff(data['id'].to_numpy(), prepend=0).tolist(),
+                'sampled': self.database.count_points(start_utc, end_utc) > max_points,
+            }
+        elif encoded_path:
+            polylines = [{
                 "stroke_color": "#0AB0DE",
                 "stroke_opacity": 1.0,
                 "stroke_weight": 3,
                 # Not "path": flask_googlemaps only takes a list there.
                 "encoded_path": encoded_path,
-            }
-            plinemap = Map(
-                identifier="plinemap",
-                varname="plinemap",
-                lat=c_lat,
-                lng=c_lon,
-                zoom=zoom,
-                polylines=[polyline],
-                style=(
-                    "height:100%;"
-                    "width:100%;"
-                    "top:0;"
-                    "left:0;"
-                    "position:absolute;"
-                    "z-index:200;"
-                ),
-            )
+            }]
 
-            return render_template('mapview.html', map=plinemap, start=start_datetime, end=end_datetime, delete=False, points=False, bounds_sw=bounds_sw, bounds_ne=bounds_ne)
+        track_map = Map(
+            identifier="trackmap",
+            varname="trackmap",
+            lat=c_lat,
+            lng=c_lon,
+            zoom=zoom,
+            polylines=polylines,
+            style="position:absolute;top:0;left:0;width:100%;height:100%;",
+        )
 
+        input_format = '%Y-%m-%dT%H:%M:%S' if with_times else '%Y-%m-%d'
+        return render_template(
+            'mapview.html',
+            map=track_map,
+            ranges=MAP_RANGES,
+            range_key=range_key,
+            range_label=MAP_RANGES[range_key] if range_key else _date_range_label(start, end),
+            start=start.strftime(input_format),
+            end=end.strftime(input_format),
+            with_times=with_times,
+            points=points,
+            bounds_sw=bounds_sw,
+            bounds_ne=bounds_ne,
+        )
+
+
+    def __parse_date_range(self, start_text, end_text):
+        # Either can be missing: 90 days ago and now, respectively.
+        if start_text is None:
+            start, specific_start = _map_range_start('90d'), False
+        else:
+            start, specific_start = self.database.calc_start(start_text, default_start='1970')
+        if end_text is None:
+            end, specific_end = datetime.now(), False
+        else:
+            end, specific_end = self.database.calc_end(end_text)
+        return start, end, specific_start or specific_end
 
 
     @route('/client/index.php', methods=['GET', 'POST'])
@@ -1877,6 +1896,14 @@ class FlaskApp(FlaskView):
 @app.context_processor
 def inject_country_list():
     return dict(country_list_json=FlaskApp.country_list_json)
+
+
+# Cloudflare tells browsers to keep stylesheets for four hours. The file's
+# last change in the address makes them fetch a changed one right away.
+@app.url_defaults
+def add_static_version(endpoint, values):
+    if endpoint == 'static':
+        values['v'] = int(os.path.getmtime(os.path.join(app.static_folder, values['filename'])))
 
 
 # This weird technique, and not having an

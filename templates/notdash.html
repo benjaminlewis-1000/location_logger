@@ -23,9 +23,7 @@
        table) overrides this below into a full-bleed background. ===== */
 
     /* Nav: a hamburger toggle + a dropdown menu, plus Logout always
-       visible. Overrides example.css's position/width rules for .btn
-       (fixed 90px) and .button-container/.top-right-nav (position:
-       absolute), which otherwise pull them out of normal document flow. */
+       visible. */
     .top-bar {
       display: flex;
       align-items: center;
@@ -1166,6 +1164,8 @@
             if (newTableContainer && curTableContainer) {
               curTableContainer.innerHTML = newTableContainer.innerHTML;
             }
+            // The title has the number of countries visited in it.
+            document.querySelector('.title-bar h1').innerHTML = doc.querySelector('.title-bar h1').innerHTML;
 
             var newGraphs = null;
             doc.querySelectorAll('script').forEach(function(s) {

@@ -1,77 +1,246 @@
 <!DOCTYPE html>
 <html>
   <head>
-    {{"decoupled-map"|googlemap_js(37.4419, -122.1419, markers=[(37.4419,
-    -122.1419)])}} {{map.js}}
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>OwnTracks - Map</title>
-
-    <!-- <link rel="stylesheet" type="text/css" href="example.css"> -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/example.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/mapview.css') }}">
+    {{ map.js }}
   </head>
   <body>
+    <div class="top-bar">
+      <button type="button" class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="navMenu">&#9776; Menu</button>
+      <button type="button" class="range-toggle" id="rangeToggle" aria-expanded="false" aria-controls="rangePanel">
+        <span>{{ range_label }}</span> &#9662;
+      </button>
 
-     <div class="top-right-nav">
-       <a href="/logout" class="logout-btn">Logout</a>
-     </div>
-
-     {{map.html}}
-
-      {% if bounds_sw and bounds_ne %}
-      <script type="text/javascript">
-        // __calc_map_center's server-side zoom is only ever a rough
-        // initial guess (see its own comment in serve_flask_interface.py)
-        // -- it has no way to know the real browser's map div size, so
-        // it can leave part of a wide-spanning range (e.g. opposite
-        // sides of the globe) off-screen, especially on a narrow phone.
-        // fitBounds() runs client-side against the map's *actual*
-        // rendered dimensions, so it corrects this for real instead of
-        // guessing. Runs after the flask_googlemaps-generated script's
-        // own window-load listener (registered first, earlier in the
-        // document, and synchronous once it fires), so {{ map.varname }}
-        // is already assigned by the time this listener runs.
-        window.addEventListener('load', function() {
-          if (typeof {{ map.varname }} === 'undefined' || !{{ map.varname }}) return;
-          var bounds = new google.maps.LatLngBounds(
-            new google.maps.LatLng({{ bounds_sw.lat }}, {{ bounds_sw.lng }}),
-            new google.maps.LatLng({{ bounds_ne.lat }}, {{ bounds_ne.lng }})
-          );
-          {{ map.varname }}.fitBounds(bounds);
-        });
-      </script>
-      {% endif %}
-
-      {% if delete  is sameas true %}
-       <form class="form-inline" action="/execute_delete", method=post>
-          <input type=hidden value={{ request.args.get('start_date') }} name=start_date >
-          <input type=hidden value={{ request.args.get('end_date') }} name=end_date >
-          <input type=hidden value={{ request.args.get('lon_left') }} name=lon_left >
-          <input type=hidden value={{ request.args.get('lon_right') }} name=lon_right >
-          <input type=hidden value={{ request.args.get('lat_top') }} name=lat_top >
-          <input type=hidden value={{ request.args.get('lat_bot') }} name=lat_bot >
-          <button type="submit">Delete Points</button>
-        </form> 
-      {% else %}
-        <form class="form-inline" action="/">
-        <!-- {% if points is sameas true %}
-          <input type=hidden value=True name=points >
-        {% endif %} -->
-          <label for="start">Start</label>
-          <input type="text" id="start" value="{{start}}" placeholder="{{start}}" name="start">
-          <label for="end">End</label>
-          <input type="text" id="end" value="{{end}}" placeholder="{{end}}" name="end">
-          <button type="submit">Submit</button>
-        </form> 
-
-        <div class="button-container" id='main-map'>
-          <a class='btn' href="counties">Counties</a>
-          <a class='btn' href="states">States</a>
-          <a class='btn' href="countries">Countries</a>
-          <a class='btn' href="log_flight">Log Flight</a>
-          <a class='btn' href="engineering">Setup</a>
-
+      <form class="range-panel" id="rangePanel" action="/" autocomplete="off">
+        <div class="range-choices">
+          {% for key, label in ranges.items() %}
+          <a href="/?range={{ key }}{{ '&points=1' if points }}"{% if key == range_key %} class="active" aria-current="true"{% endif %}>{{ label }}</a>
+          {% endfor %}
         </div>
-        
-      {% endif %}
+        <div class="range-dates">
+          <label>From <input type="{{ 'datetime-local' if with_times else 'date' }}" step="1" name="start" id="start" value="{{ start }}"></label>
+          <label>To <input type="{{ 'datetime-local' if with_times else 'date' }}" step="1" name="end" id="end" value="{{ end }}"></label>
+          <button type="button" class="times-toggle" id="timesToggle"></button>
+        </div>
+        <div class="range-actions">
+          <label class="points-switch"><input type="checkbox" role="switch" name="points" value="1" id="points"{{ ' checked' if points }}> Show points</label>
+          <button type="submit" class="range-submit">Show</button>
+        </div>
+      </form>
 
+      <a href="/logout" class="logout-btn">Logout</a>
+
+      <nav class="nav-menu" id="navMenu">
+        <a class="btn" href="/counties">Counties</a>
+        <a class="btn" href="/states">States</a>
+        <a class="btn" href="/countries">Countries</a>
+        <a class="btn" href="/log_flight">Log Flight</a>
+        <a class="btn" href="/engineering">Setup</a>
+      </nav>
+    </div>
+
+    <div class="map-area">
+      {{ map.html }}
+      <div class="map-note" id="mapNote" role="status">{{ 'No points in these dates.' if not bounds_sw }}</div>
+    </div>
+
+    <script>
+      // Buttons that open and close the menu and, on a small screen, the
+      // dates. Opening one closes the other.
+      (function() {
+        var pairs = [['navToggle', 'navMenu'], ['rangeToggle', 'rangePanel']].map(function(ids) {
+          return {button: document.getElementById(ids[0]), panel: document.getElementById(ids[1])};
+        });
+
+        function setOpen(pair, open) {
+          pair.panel.classList.toggle('open', open);
+          pair.button.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+
+        pairs.forEach(function(pair) {
+          pair.button.addEventListener('click', function() {
+            var open = !pair.panel.classList.contains('open');
+            pairs.forEach(function(other) { setOpen(other, other === pair && open); });
+          });
+        });
+
+        document.addEventListener('keydown', function(e) {
+          if (e.key === 'Escape') pairs.forEach(function(pair) { setOpen(pair, false); });
+        });
+        // pointerdown, not click: the map keeps clicks to itself.
+        document.addEventListener('pointerdown', function(e) {
+          pairs.forEach(function(pair) {
+            if (!pair.panel.contains(e.target) && !pair.button.contains(e.target)) setOpen(pair, false);
+          });
+        }, true);
+      })();
+
+      // Dates, with a time of day added when it's wanted.
+      (function() {
+        var form = document.getElementById('rangePanel');
+        var from = document.getElementById('start');
+        var to = document.getElementById('end');
+        var points = document.getElementById('points');
+        var timesToggle = document.getElementById('timesToggle');
+        var rangeKey = {{ range_key | tojson }};
+        var openedWithTimes = {{ with_times | tojson }};
+
+        function setTimes(on) {
+          [[from, 'T00:00:00'], [to, 'T23:59:59']].forEach(function(item) {
+            var input = item[0];
+            if ((input.type !== 'date') === on) return;
+            var day = input.value.slice(0, 10);
+            input.type = on ? 'datetime-local' : 'date';
+            input.value = on && day ? day + item[1] : day;
+          });
+          timesToggle.parentElement.classList.toggle('with-times', on);
+          timesToggle.textContent = on ? 'Whole days' : 'Set times';
+        }
+        setTimes(openedWithTimes);
+        timesToggle.addEventListener('click', function() { setTimes(from.type === 'date'); });
+
+        form.addEventListener('submit', function(e) {
+          e.preventDefault();
+          var query = new URLSearchParams();
+          if (rangeKey && from.value === from.defaultValue && to.value === to.defaultValue) {
+            query.set('range', rangeKey);
+          } else {
+            query.set('start', from.value);
+            query.set('end', to.value);
+          }
+          if (points.checked) query.set('points', '1');
+          window.location.href = '/?' + query;
+        });
+        points.addEventListener('change', function() { form.requestSubmit(); });
+
+        // Coming back with the Back button can bring the page back exactly
+        // as it was left, with changes that were never shown on this map.
+        window.addEventListener('pageshow', function(e) {
+          if (!e.persisted) return;
+          setTimes(openedWithTimes);
+          form.reset();
+        });
+      })();
+
+      // The map itself is made by the script in the page's head, in a load
+      // listener added before this one, so it exists by the time this runs.
+      window.addEventListener('load', function() {
+        if (!trackmap) return;
+        {% if bounds_sw %}
+        // The zoom sent by the server is only a guess, since it can't know
+        // how big the map is on this screen. This fits it properly.
+        trackmap.fitBounds(new google.maps.LatLngBounds({{ bounds_sw | tojson }}, {{ bounds_ne | tojson }}));
+        {% endif %}
+        {% if points and bounds_sw %}
+        showPoints(trackmap, {{ points | tojson }});
+        {% endif %}
+      });
+
+      {% if points %}
+      // Pins for the single points. Thousands of them would freeze a phone,
+      // so points that would sit on top of each other share one pin, and come
+      // apart as you zoom in.
+      function showPoints(map, data) {
+        var CELL = 16;  // pixels
+        var id = 0;
+        var points = decodePath(data.path).map(function(point, i) {
+          id += data.id_steps[i];
+          // Position on Google's flat world map, which is 256 pixels wide at
+          // zoom 0 and doubles with each zoom level.
+          var sin = Math.sin(point.lat * Math.PI / 180);
+          return {
+            id: id,
+            position: new google.maps.LatLng(point.lat, point.lng),
+            x: (point.lng + 180) / 360 * 256,
+            y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * 256,
+          };
+        });
+        var pins = new Map();  // point -> its pin on the map
+        var popup = new google.maps.InfoWindow({pixelOffset: new google.maps.Size(0, -30)});
+        var note = document.getElementById('mapNote');
+
+        function draw() {
+          var bounds = map.getBounds();
+          if (!bounds) return;
+          var scale = Math.pow(2, map.getZoom()) / CELL;
+          var groups = new Map();
+          points.forEach(function(point) {
+            if (!bounds.contains(point.position)) return;
+            var cell = Math.floor(point.x * scale) + ',' + Math.floor(point.y * scale);
+            var group = groups.get(cell);
+            if (group) group.count++;
+            else groups.set(cell, {point: point, count: 1});
+          });
+
+          var shown = new Set();
+          var anyShared = false;
+          groups.forEach(function(group) {
+            shown.add(group.point);
+            group.point.count = group.count;
+            if (group.count > 1) anyShared = true;
+            if (!pins.has(group.point)) pins.set(group.point, makePin(group.point));
+          });
+          pins.forEach(function(pin, point) {
+            if (shown.has(point)) return;
+            pin.setMap(null);
+            pins.delete(point);
+          });
+
+          note.textContent = data.sampled ? 'Too many points to show them all. Pick fewer days to see every one.'
+            : anyShared ? 'Points close together share a pin. Zoom in to separate them.' : '';
+        }
+
+        function makePin(point) {
+          var pin = new google.maps.Marker({
+            position: point.position,
+            map: map,
+            icon: 'https://maps.google.com/mapfiles/ms/icons/green-dot.png',
+          });
+          pin.addListener('click', function() { openPopup(point); });
+          return pin;
+        }
+
+        function openPopup(point) {
+          var content = document.createElement('div');
+          content.className = 'point-popup';
+          var text = document.createElement('p');
+          text.textContent = point.count > 1 ? '1 of ' + point.count.toLocaleString() + ' points here' : '';
+          var button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Delete Point';
+          button.addEventListener('click', function() {
+            button.disabled = true;
+            deletePoint(point).catch(function() {
+              button.disabled = false;
+              text.textContent = 'That didn\'t work. Reload the page and try again.';
+            });
+          });
+          content.append(text, button);
+          popup.setContent(content);
+          popup.setPosition(point.position);
+          popup.open(map);
+        }
+
+        function deletePoint(point) {
+          return fetch('/execute_delete', {method: 'POST', body: new URLSearchParams({id: point.id})})
+            .then(function(response) {
+              if (!response.ok) throw new Error('HTTP ' + response.status);
+              return response.json();
+            })
+            .then(function() {
+              points = points.filter(function(other) { return other !== point; });
+              popup.close();
+              draw();
+            });
+        }
+
+        map.addListener('idle', draw);
+      }
+      {% endif %}
+    </script>
   </body>
 </html>
