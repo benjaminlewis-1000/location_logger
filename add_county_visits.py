@@ -10,9 +10,18 @@ from shapely.geometry import Point
 from tqdm import tqdm
 import pandas as pd
 import location_db
+import log_setup
 import sqlalchemy
 import numpy as np
 import config
+
+log = log_setup.get_logger('counties')
+
+
+def _describe(county, date):
+    # county: the one-row result of a lookup in the county shapes.
+    return f"{county['NAME'].item()} ({county['GEO_ID'].item()[-5:]}), {date}"
+
 
 class CountyAdder(object):
     """docstring for CountyAdder"""
@@ -71,6 +80,7 @@ class CountyAdder(object):
         # Get the number left to process
         while num_left > 100:
             num_left = self.database.count_unprocessed_counties(column=self.processed_column)
+            log.info(f"{num_left} point(s) waiting for a county check")
             self.process_points(num_points = 50000)
 
     def process_points(self, num_points = None):
@@ -140,7 +150,7 @@ class CountyAdder(object):
                            for lat, lon in zip(self.alldata.lat, self.alldata.lon)], dtype=bool)
         if not usable.all():
             bad_ids = self.alldata[~usable].id.tolist()
-            print(f"Skipping {len(bad_ids)} position(s) with invalid coordinates, ids: {bad_ids[:20]}")
+            log.warning(f"Skipping {len(bad_ids)} position(s) with invalid coordinates, ids: {bad_ids[:20]}")
             self.database.set_pointlist_county_processed(bad_ids, column=self.processed_column)
             self.alldata = self.alldata[usable].reset_index(drop=True)
 
@@ -181,7 +191,8 @@ class CountyAdder(object):
         inst_speed_col = infrequent_array.columns.get_loc('simple_speed')
         alt_col = infrequent_array.columns.get_loc('smoothed_altitude')
 
-        for rownum in tqdm(range(len(infrequent_array))):
+        # disable=None: only draw a progress bar on a terminal, not in the log.
+        for rownum in tqdm(range(len(infrequent_array)), disable=None):
             row = infrequent_array.iloc[rownum]
             utc = float(row.utc)
             lat = float(row.lat)
@@ -265,7 +276,6 @@ class CountyAdder(object):
             dist_1 = geopy.distance.geodesic(before_position_1, current_position).m
             timediff_1 = np.abs(current_time - before_time_1)
             if timediff_1 == 0:
-                print(timediff_1, before_time_1, after_time_1, before_1_absolute_idx, after_1_absolute_idx)
                 speed_1 = 1000
             else:
                 speed_1 = dist_1 / timediff_1
@@ -344,7 +354,7 @@ class CountyAdder(object):
         # the remainder and decide county associations. 
         last_county = None
 
-        for rownum in tqdm(range(len(filtered_df))):
+        for rownum in tqdm(range(len(filtered_df)), disable=None):
             record = filtered_df.iloc[rownum]
             lat = record.lat
             lon = record.lon
@@ -365,7 +375,7 @@ class CountyAdder(object):
                     continue
                 last_county = in_county
                 last_point_year = date0.year
-                print("New county! ", in_county, date0)
+                log.info(f"In county: {_describe(in_county, date0)}")
                 new_county_pair = (str(last_county['GEO_ID'].item()), last_point_year)
                 self.visit_recorder(new_county_pair)
 
@@ -400,7 +410,7 @@ class CountyAdder(object):
 
                     last_point_year = this_year
                     last_county = new_county
-                    print("New county! \n", new_county, "\n", date0)
+                    log.info(f"In county: {_describe(new_county, date0)}")
 
 
 if __name__ == "__main__":

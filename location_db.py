@@ -17,6 +17,10 @@ import re
 import sqlalchemy
 import time
 
+import log_setup
+
+log = log_setup.get_logger('database')
+
 def valid_coordinates(lat, lon):
     # A real place on Earth: two finite numbers within range. NaN fails
     # both range checks, since every comparison with it is False.
@@ -175,24 +179,24 @@ class locationDB:
             
             exist=insp.has_table("counties")
             if not exist: # set(insp.get_table_names()) == set(['users', 'positions']):
-                print("Need to add table")
+                log.info("Need to add table")
                 # self.us_counties.create(self.conn.bind)
                 metadata.create_all(self.engine)
 
             exist_cn=insp.has_table("countries")
             if not exist_cn: # set(insp.get_table_names()) == set(['users', 'positions']):
-                print("Need to add country table")
+                log.info("Need to add country table")
                 # self.us_counties.create(self.conn.bind)
                 metadata.create_all(self.engine)
 
             exist_cv = insp.has_table("county_visits")
             if not exist_cv:
-                print("Need to add county_visits table")
+                log.info("Need to add county_visits table")
                 metadata.create_all(self.engine)
 
             exist_hp = insp.has_table("historical_points")
             if not exist_hp:
-                print("Need to add historical_points table")
+                log.info("Need to add historical_points table")
                 metadata.create_all(self.engine)
             else:
                 hp_columns = [c['name'] for c in insp.get_columns('historical_points')]
@@ -209,7 +213,7 @@ class locationDB:
 
             exist_gs = insp.has_table("gdrive_settings")
             if not exist_gs:
-                print("Need to add gdrive_settings table")
+                log.info("Need to add gdrive_settings table")
                 metadata.create_all(self.engine)
             else:
                 gs_columns = [c['name'] for c in insp.get_columns('gdrive_settings')]
@@ -226,12 +230,12 @@ class locationDB:
 
             exist_gss = insp.has_table("gdrive_sync_state")
             if not exist_gss:
-                print("Need to add gdrive_sync_state table")
+                log.info("Need to add gdrive_sync_state table")
                 metadata.create_all(self.engine)
 
             exist_ur = insp.has_table("unvisited_routes")
             if not exist_ur:
-                print("Need to add unvisited_routes table")
+                log.info("Need to add unvisited_routes table")
                 metadata.create_all(self.engine)
 
             # Check that the table has a 'county_computed' field
@@ -288,7 +292,7 @@ class locationDB:
         for column in ('county_processed', 'county_visit_year_logged'):
             index_name = f'positions_pending_{column}'
             if index_name not in position_indexes:
-                print(f"Need to add {index_name} index")
+                log.info(f"Need to add {index_name} index")
                 with self.engine.begin() as conn2:
                     conn2.execute(text(f'create index if not exists {index_name} on positions(utc_time) where {column} = 0'))
 
@@ -342,7 +346,7 @@ class locationDB:
         mismatched = [fips for fips, stored_name in self.conn.execute(name_check).fetchall()
                       if fips_to_name.get(fips) is not None and stored_name != fips_to_name.get(fips)]
         if mismatched:
-            print(f"Repairing {len(mismatched)} county name(s) corrupted by a prior seeding bug")
+            log.info(f"Repairing {len(mismatched)} county name(s) corrupted by a prior seeding bug")
             for fips in mismatched:
                 fix = self.us_counties.update().where(self.us_counties.c.fips == fips).values(name=fips_to_name[fips])
                 self.conn.execute(fix)
@@ -480,7 +484,7 @@ class locationDB:
 
         # create_database(self.engine.url)
 
-        print("Populate")
+        log.info("Filling the counties table")
 
         for ln in range(len(self.fips)):
             line = self.fips.iloc[ln]
@@ -1155,7 +1159,7 @@ class locationDB:
         # Checked here, not in each importer, so no source can store a row
         # that later crashes the county job or the map.
         if not valid_coordinates(location_dict['lat'], location_dict['lon']):
-            print(f"Rejected position with invalid coordinates: {location_dict['lat']!r}, {location_dict['lon']!r} at {location_dict['utc']}")
+            log.warning(f"Rejected position with invalid coordinates: {location_dict['lat']!r}, {location_dict['lon']!r} at {location_dict['utc']}")
             return {'message': 'rejected'}
 
         user_id = self.get_user_id(location_dict['dev_id'])

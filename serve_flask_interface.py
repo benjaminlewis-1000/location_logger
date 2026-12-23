@@ -19,6 +19,7 @@ import hmac
 import json
 import jsonpickle
 import location_db
+import log_setup
 import math
 import numpy as np
 import os
@@ -34,6 +35,8 @@ import time
 import xmltodict
 import dateutil.parser
 from werkzeug.middleware.proxy_fix import ProxyFix
+
+log = log_setup.get_logger('web')
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
@@ -545,7 +548,7 @@ class FlaskApp(FlaskView):
         cls.num_counties = len(tmp)
         cls.avg_county_year = cls.database.get_average_visit_year()
         del tmp
-        print("Init")
+        log.info("Web app started")
         # cls.__precompute_graph()
 
     def __set_map_layout(self, fig):
@@ -887,7 +890,7 @@ class FlaskApp(FlaskView):
         # No template yet means a fresh start, or that the last attempt
         # failed partway.
         if self.template is None or num_visited != self.num_counties_visited or avg_county_year != self.avg_county_year:
-            print("Recomputing")
+            log.info("Redrawing the counties map")
             self.__precompute_graph()
 
         visited_string = f' - {num_visited}/{self.num_counties} | {num_visited / self.num_counties * 100:.2f}%'
@@ -1471,7 +1474,7 @@ class FlaskApp(FlaskView):
     # URL can be fully deleted later once that's confirmed quiet for a
     # while.
     def logger(self):
-        print(f"/log hit by a still-configured device after deprecation -- remote_addr={request.remote_addr}, body={request.data.decode('utf-8', 'replace')[:500]!r}")
+        log.warning(f"/log hit by a still-configured device after deprecation -- remote_addr={request.remote_addr}, body={request.data.decode('utf-8', 'replace')[:500]!r}")
         return Response(
             response=jsonpickle.encode({'error': '/log is deprecated -- location logging now goes through Google Drive sync instead.'}),
             status=410,
@@ -1666,7 +1669,7 @@ class FlaskApp(FlaskView):
     # 2024. Answers 410 and leaves a line in the log, so a phone that is
     # somehow still using it shows up.
     def ulogger_log(self):
-        print(f"/client/index.php hit after deprecation -- remote_addr={request.remote_addr}")
+        log.warning(f"/client/index.php hit after deprecation -- remote_addr={request.remote_addr}")
         return Response(
             response=jsonpickle.encode({'error': 'true', 'message': '/client/index.php is deprecated -- location logging now goes through Google Drive sync instead.'}),
             status=410,
@@ -1904,5 +1907,4 @@ FlaskApp.register(app,route_base = '/')
 
 
 if __name__ == '__main__':
-    print("Run")
     app.run(debug=True, port=8090, host='0.0.0.0')
